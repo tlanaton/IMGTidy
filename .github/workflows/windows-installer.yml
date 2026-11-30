@@ -1,0 +1,41 @@
+name: Windows installer candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release version metadata
+        run: python tools/check-release-version.py
+      - name: Install NSIS
+        run: choco install nsis --version=3.11 -y --no-progress
+      - name: Test uninstall inventory (including long paths)
+        shell: powershell
+        run: .\tools\test-uninstall-inventory.ps1
+      - name: Compile unsigned installer
+        shell: powershell
+        run: .\installer\build-release.ps1
+      - name: Verify installer checksum and test verifier
+        run: |
+          python tools/test-release-artifact.py
+          python tools/verify-release-artifact.py dist/IMGTidy-Setup-0.4.8.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload candidate and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: IMGTidy-Windows-candidate
+          path: |
+            dist/*.exe
+            dist/*.sha256
+            dist/*.build.log
+          if-no-files-found: error
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-build-log
+          path: dist/*.build.log

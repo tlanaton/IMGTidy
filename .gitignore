@@ -1,0 +1,33 @@
+# Private local environments, downloaded dependencies and build outputs
+.venv/
+venv/
+node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+engine/
+models/
+dist/
+installer/build/
+*.exe
+*.log
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+*.env
+.env*
+*.pem
+*.pfx
+*.key
+before*.json
+after*.json
+# Audit reports may contain private paths
+**/audit-env/
+**/coverage/
+**/scans/
+**/dependency-report*.json
+**/collection-summary*.json

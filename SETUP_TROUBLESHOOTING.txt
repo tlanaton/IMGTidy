@@ -1,0 +1,13 @@
+IMGTidy setup troubleshooting
+==============================
+
+1. Extract this ZIP completely into a normal writable folder (not inside the ZIP).
+2. Double-click setup.bat.
+3. Keep the setup window open until it finishes.
+4. If setup fails, send setup.log. It contains the captured setup output.
+5. Do not delete Python 3.15.1. IMGTidy setup uses the Python 3.12 launcher entry
+   and creates its own .venv in this folder.
+6. Use Start IMGTidy.bat after setup completes.
+
+The command helper is now imgtidy.bat. The old toktidy.bat filename is retained
+only as a compatibility alias in this development ZIP.

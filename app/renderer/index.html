@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self' file:; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob:; media-src file: blob:; connect-src http://127.0.0.1:*">
+<title>IMGTidy</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============================================================ start-up -->
+<section id="boot" class="screen">
+  <div class="boot-card">
+    <img src="../assets/icon.png" alt="" width="72" height="72">
+    <h1>IMGTidy</h1>
+    <p id="bootMsg" class="muted">Starting the engine…</p>
+  </div>
+</section>
+
+<section id="fatal" class="screen hidden">
+  <div class="panel-card wide">
+    <h1>IMGTidy couldn't start</h1>
+    <p id="fatalMsg"></p>
+    <pre id="fatalLog" class="log"></pre>
+    <div class="row">
+      <button id="fatalRetry" class="primary">Try again</button>
+      <button id="fatalCopy">Copy error details</button>
+      <button id="fatalLogs">Open log folder</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ first run -->
+<section id="welcome" class="screen hidden">
+  <div class="panel-card wide">
+    <ol class="steps">
+      <li data-step="1" class="current">Cache folder</li>
+      <li data-step="2">Your image folders</li>
+      <li data-step="3">Indexing</li>
+    </ol>
+
+    <div class="wstep" data-step="1">
+      <h1>Where should IMGTidy keep its cache?</h1>
+      <p>Choose where IMGTidy should keep its local working data. The image library and thumbnail cache are stored separately from your TokTidy video library.</p>
+      <div class="pathpick">
+        <button id="wPickCache">Choose a location…</button>
+        <code id="wCachePath" class="muted">No folder chosen</code>
+      </div>
+      <div class="row end">
+        <button id="wExisting" class="link">I already have a library</button>
+        <button id="wCreate" class="primary" disabled>Create library</button>
+      </div>
+    </div>
+
+    <div class="wstep hidden" data-step="2">
+      <h1>Add your image folders</h1>
+      <p>Choose one or more folders containing your photos and artwork. IMGTidy will index them into its separate image library; your original files remain untouched.</p>
+      <div class="row">
+        <button id="wAddFolders">Add folders…</button>
+        <button id="wAddParent">Add parent folder…</button>
+      </div>
+      <ul id="wFolderList" class="plainlist"></ul>
+      <div class="row end">
+        <button id="wToStep3" class="primary" disabled>Next</button>
+      </div>
+    </div>
+
+    <div class="wstep hidden" data-step="3">
+      <h1>Index your images</h1>
+      <p>Indexing reads each image to create a compact cached thumbnail and basic metadata. It runs in the background and can be stopped at any time.</p>
+      <p class="muted">You can add more folders and resume indexing later from the Images workspace.</p>
+      <div class="row end">
+        <button id="wSkip" class="link">Skip for now</button>
+        <button id="wIndexAll">Index everything</button>
+        <button id="wIndexTest" class="primary">Open Images workspace</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="cacheProblem" class="screen hidden">
+  <div class="panel-card wide">
+    <h1>IMGTidy can't find part of its cache</h1>
+    <pre id="cpMsg" class="log short"></pre>
+    <p>If you moved it, point IMGTidy to the new location:</p>
+    <div class="row wrap">
+      <button data-relink="database">Locate library.db…</button>
+      <button data-relink="frames">Locate frames folder…</button>
+      <button data-relink="previews">Locate previews folder…</button>
+      <button data-relink="embeddings">Locate embeddings folder…</button>
+    </div>
+    <p class="muted">If the drive is simply unplugged, plug it in and press Try again.</p>
+    <div class="row end">
+      <button id="cpNew" class="link danger">Start a new, empty library</button>
+      <button id="cpRetry" class="primary">Try again</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ main app -->
+<div id="main" class="hidden">
+  <header id="topbar" class="topbar">
+    <div class="searchrow">
+      <div class="segmented" role="tablist" aria-label="Search type">
+        <button id="modeVideo" class="on" role="tab" title="Search what's in the picture">Video</button>
+        <button id="modeAudio" role="tab" title="Search what people say">Audio</button>
+      </div>
+      <div class="searchbox">
+        <input id="q" type="search" placeholder="Describe what you're looking for, e.g. red dress + beach" spellcheck="false" autocomplete="off">
+        <input id="qNot" type="search" placeholder="Not…" title="Push down clips that match these words (comma separated)" spellcheck="false">
+      </div>
+      <div id="imgDrop" class="imgdrop" title="Search by picture: click to choose, drop an image here, or paste with Ctrl+V">
+        <img id="imgThumb" alt="" class="hidden">
+        <span id="imgLabel">Search by Image</span>
+        <button id="imgClear" class="x hidden" title="Remove image">×</button>
+      </div>
+      <div class="colorpick">
+        <button id="colorBtn" class="colorbtn" title="Find clips with a lot of a colour" aria-haspopup="dialog" aria-expanded="false">
+          <span id="colorDot" class="dot" style="background:#ffffff"></span><span class="lbl">Colour</span>
+        </button>
+        <div id="colorPop" class="colorpop hidden" role="dialog" aria-label="Pick a colour">
+          <div id="cpSV" class="sv" tabindex="0" aria-label="Shade (arrow keys to adjust)"><div id="cpSVKnob" class="knob"></div></div>
+          <div id="cpHue" class="hue" tabindex="0" aria-label="Hue (arrow keys to adjust)"><div id="cpHueKnob" class="knob"></div></div>
+          <div id="cpSwatches" class="swatches"></div>
+          <div class="applyrow">
+            <span id="cpPreview" class="preview"></span>
+            <input id="cpHex" type="text" maxlength="7" spellcheck="false" aria-label="Colour code">
+            <button id="cpApply" class="primary">Apply</button>
+          </div>
+        </div>
+      </div>
+      <select id="modelSel" title="AI model used for search"></select>
+      <button id="searchBtn" class="primary">Search</button>
+      <div class="spacer"></div>
+      <button id="imagesNavBtn" title="Open the separate image library">Images</button>
+      <button id="trioBtn" title="Try three clips side by side">Splitscreen View</button>
+      <button id="settingsBtn" class="icon" title="Settings">⚙</button>
+    </div>
+    <div class="toolrow">
+      <label class="field">Sort
+        <select id="sortSel">
+          <option value="name">Name</option>
+          <option value="folder">Folder</option>
+          <option value="modified">Date modified</option>
+          <option value="added">Date added</option>
+          <option value="duration">Length</option>
+          <option value="size">File size</option>
+          <option value="resolution">Resolution</option>
+          <option value="brightness">Brightness</option>
+          <option value="motion">Motion</option>
+          <option value="pace">Pace (cuts)</option>
+          <option value="shuffle">Shuffle</option>
+        </select>
+      </label>
+      <button id="sortDir" class="icon" title="Ascending / descending">↑</button>
+      <button id="reshuffle" class="hidden" title="Shuffle again">Reshuffle</button>
+      <label class="check"><input id="hideUsed" type="checkbox"> Hide used</label>
+      <label class="check"><input id="showDetails" type="checkbox"> Details</label>
+      <label class="field">Size <input id="tileSize" type="range" min="110" max="360" step="10"></label>
+      <label class="field">Per page <input id="pageSize" type="range" min="50" max="2000" step="50"><output id="pageSizeOut"></output></label>
+      <button id="refreshBtn" class="icon" title="Refresh (shows newly indexed clips)">↻</button>
+      <div class="spacer"></div>
+      <span id="selInfo" class="muted"></span>
+      <button id="selClear" class="link hidden">Clear selection</button>
+    </div>
+  </header>
+
+  <div id="legacyBody" class="body">
+    <aside class="sidebar">
+      <div class="side-head">
+        <h2>Folders</h2>
+        <button id="addFolderBtn" title="Add folders">+ Add</button>
+      </div>
+      <input id="folderFilter" type="search" placeholder="Filter folders" spellcheck="false">
+      <label class="folder all"><input id="allFolders" type="checkbox" checked> <span>All folders</span><em id="allCount"></em></label>
+      <ul id="folderList" class="folders"></ul>
+
+      <div id="indexPanel" class="indexpanel">
+        <div id="ixIdle">
+          <button id="ixStart" class="primary block">Index new clips</button>
+          <div class="row tight">
+            <span id="ixScope" class="muted small"></span>
+            <button id="ixTest" class="link small">Test run</button>
+          </div>
+          <p id="ixLast" class="small muted"></p>
+        </div>
+        <div id="ixRun" class="hidden">
+          <div class="small"><strong id="ixFolder"></strong></div>
+          <div id="ixStep" class="small muted"></div>
+          <div class="bar"><div id="ixBar"></div></div>
+          <div id="ixNums" class="small muted"></div>
+          <button id="ixStop" class="block">Stop</button>
+        </div>
+        <div class="row tight">
+          <button id="ixFailed" class="link small danger hidden"></button>
+          <button id="ixLogToggle" class="link small">Show log</button>
+        </div>
+        <pre id="ixLog" class="log tiny hidden"></pre>
+      </div>
+    </aside>
+
+    <main class="content">
+      <div id="banner" class="banner hidden">
+        <span id="bannerText"></span>
+        <button id="bannerClose">× Back to all clips</button>
+      </div>
+      <div id="note" class="note hidden"></div>
+      <div id="viewport" class="viewport" tabindex="-1">
+        <div id="spacer" class="spacer-layer"><div id="tiles"></div></div>
+        <div id="empty" class="empty hidden"></div>
+      </div>
+      <footer class="pager">
+        <span id="countInfo" class="muted"></span>
+        <div class="spacer"></div>
+        <button id="prevPage">‹ Previous</button>
+        <span id="pageInfo"></span>
+        <button id="nextPage">Next ›</button>
+      </footer>
+    </main>
+  </div>
+
+  <section id="imagesWorkspace" class="images-workspace hidden" aria-label="Image library">
+    <header class="topbar img-topbar">
+      <div class="searchrow">
+        <label class="img-mode-switch" title="Switch between images and duplicate detection">
+          <input id="imgDupMode" type="checkbox" role="switch" aria-label="Duplicate detection">
+          <span class="img-mode-label img-mode-images">Images</span><span class="img-mode-label img-mode-dups">Duplicates</span>
+          <span class="img-mode-logo" aria-hidden="true"><span class="imgtidy-mark"><i></i><i></i><i></i></span></span>
+        </label>
+        <div class="searchbox">
+          <input id="imgAiQuery" type="search" placeholder="Describe what you're looking for, e.g. a red dress on a beach…" spellcheck="false" autocomplete="off" aria-label="Find images containing">
+          <input id="imgNotQuery" type="search" placeholder="Not…" title="Push images matching these words to the bottom of the results" spellcheck="false" aria-label="Push images matching this description to the bottom">
+        </div>
+        <div id="imgSearchDrop" class="imgdrop" role="button" tabindex="0" title="Drop an image or click to choose">
+          <img id="imgSearchThumb" class="hidden" alt=""><span id="imgSearchLabel">Search by Image</span><button id="imgSearchClear" class="x hidden" title="Remove image">×</button>
+        </div>
+        <input id="imgSearchFile" type="file" accept="image/*" class="hidden">
+      <div class="colorpick">
+        <button id="im_colorBtn" class="colorbtn" title="Find images with a lot of a colour" aria-haspopup="dialog" aria-expanded="false">
+          <span id="im_colorDot" class="dot" style="background:#ffffff"></span><span class="lbl">Colour</span>
+        </button>
+        <div id="im_colorPop" class="colorpop hidden" role="dialog" aria-label="Pick a colour">
+          <div id="im_cpSV" class="sv" tabindex="0" aria-label="Shade (arrow keys to adjust)"><div id="im_cpSVKnob" class="knob"></div></div>
+          <div id="im_cpHue" class="hue" tabindex="0" aria-label="Hue (arrow keys to adjust)"><div id="im_cpHueKnob" class="knob"></div></div>
+          <div id="im_cpSwatches" class="swatches"></div>
+          <div class="applyrow">
+            <span id="im_cpPreview" class="preview"></span>
+            <input id="im_cpHex" type="text" maxlength="7" spellcheck="false" aria-label="Colour code">
+            <button id="im_cpApply" class="primary">Search</button>
+          </div>
+        </div>
+      </div>
+        <select id="imgModelSel" title="AI model used for image search"></select>
+        <button id="imgAiSearch" class="primary">Search</button>
+        <div class="spacer"></div>
+        <button id="imgCompare" title="Compare up to three images" class="hidden">Splitscreen View</button>
+        <button id="imgSettings" class="icon" title="Settings">⚙</button>
+      </div>
+      <div class="toolrow">
+        <label class="field">Sort
+          <select id="imgSortSel">
+            <option value="relevance">Best match</option>
+            <option value="name">Name</option>
+            <option value="folder">Folder</option>
+            <option value="modified">Date modified</option>
+            <option value="size">File size</option>
+            <option value="resolution">Resolution</option>
+          </select>
+        </label>
+        <button id="imgSortDir" class="icon" title="Ascending / descending">↑</button>
+        <label class="check"><input id="imgHideUsed" type="checkbox"> Hide used</label>
+        <label class="check"><input id="imgShowDetails" type="checkbox" checked> Details</label>
+        <label class="field">Size <input id="imgTileSize" type="range" min="150" max="360" step="10" value="190"></label>
+        <label class="field">Per page <input id="imgPageSize" type="range" min="50" max="2000" step="50" value="2000"><output id="imgPageSizeOut">2000</output></label>
+        <button id="imgRefresh" class="icon" title="Refresh image library">↻</button>
+        <div class="spacer"></div>
+        <span id="imgSelectionCount" class="muted"></span>
+        <button id="imgClearSelection" class="link hidden">Clear selection</button>
+      </div>
+    </header>
+    <div class="body images-body">
+      <aside class="sidebar images-sidebar">
+        <div class="side-head"><h2>Folders</h2><button id="imgAddFolders" title="Add image folders">+ Add</button></div>
+        <input id="imgFolderFilter" type="search" placeholder="Filter folders" spellcheck="false">
+        <label class="folder all" id="imgAllFolders"><input type="checkbox" checked> <span>All folders</span><em id="imgAllCount">0</em></label>
+        <ul id="imgFolderList" class="folders"></ul>
+        <div id="imgIndexPanel" class="indexpanel">
+          <button id="imgIndex" class="primary block">Index new images</button>
+          <div id="imgIndexProgress" class="hidden">
+            <div class="small"><strong id="imgProgressFolder">Indexing images…</strong></div>
+            <div id="imgProgressText" class="small muted">Preparing…</div>
+            <div id="imgStageText" class="small muted"></div>
+            <button id="imgPauseIndex" class="small" type="button">Pause indexing</button>
+            <div class="bar"><div id="imgProgressBar"></div></div>
+          </div>
+          <div class="row tight"><span id="imgIndexScope" class="muted small"></span><button id="imgTestRun" class="link small">Test run</button><button id="imgShowLog" class="link small">Show log</button><button id="imgScan" class="link small">Scan folders</button></div>
+        </div>
+      </aside>
+      <main class="content images-content">
+        <div id="imgDupControls" class="dup-controls hidden">
+          <span id="imgDupScopeLabel" class="muted"></span>
+          <label>Detection <select id="imgDupKind"><option value="exact">Exact (SHA-256)</option><option value="visual">Exact + visual candidates</option><option value="ai">Exact + AI candidates</option></select></label><label id="imgDupThresholdWrap" class="hidden">AI similarity <input id="imgDupThreshold" type="number" min="0.90" max="0.999" step="0.001" value="0.980" style="width:75px"></label>
+          <button id="imgDupSelect" class="primary" disabled>Select all except best quality</button>
+          <button id="imgDupDelete" disabled>Move selected to Recycle Bin</button>
+          <button id="imgDupExcludeAll" disabled>Mark all as not duplicates</button>
+          <button id="imgDupManage">Manage exclusions</button>
+          <select id="imgDupExclusions" class="hidden" aria-label="Excluded pair"></select>
+          <button id="imgDupRestore" class="hidden">Restore pair</button>
+        </div>
+        <div id="imgBanner" class="banner hidden">
+          <span id="imgBannerText"></span>
+          <button id="imgBack">× Back to all clips</button>
+        </div>
+        <div id="imgViewport" class="viewport">
+          <div id="imgGrid" class="images-grid"></div>
+          <div id="imgEmpty" class="empty hidden"></div>
+        </div>
+        <footer class="pager images-pager">
+          <span id="imgResultCount" class="muted">No images indexed yet</span>
+          <div class="spacer"></div>
+          <button id="imgPrev">‹ Previous</button>
+          <span id="imgPageInfo">Page 1</span>
+          <label class="page-jump" title="Jump to page">Go to <input id="imgPageJump" type="number" min="1" max="1" value="1" aria-label="Jump to page"></label>
+          <button id="imgNext">Next ›</button>
+        </footer>
+      <div id="imageCompare" class="image-compare hidden" aria-label="Splitscreen View"><header><strong>Splitscreen View</strong><label class="small"><input id="compareSync" type="checkbox"> Sync zoom &amp; pan</label><span class="spacer"></span><button id="compareSimilar" disabled>Find similar images</button><button id="compareFit">Fit all</button><button id="compareActual">100% all</button><button id="compareClose">Close</button></header><div id="compareSlots" class="compare-slots"></div><footer><span class="muted small">Drop images into slots · Alt+drag to export files · Scroll to zoom · Drag to pan · Swap with arrows</span></footer></div>
+      </main>
+    </div>
+  </section>
+
+  <div id="imageViewer" class="image-viewer hidden"><button id="imageViewerClose" class="image-viewer-close">×</button><img id="imageViewerImg" alt="Full-resolution image"><div id="imageViewerCaption"></div></div>
+
+  <section id="trio" class="trio hidden" aria-label="Splitscreen View">
+    <div class="trio-head">
+      <h2>Splitscreen View</h2>
+      <span class="muted small">Drop clips here, or right-click a clip → Add to Splitscreen View.</span>
+      <div class="spacer"></div>
+      <button id="trioRestart">Play together</button>
+      <button id="trioSimilar">Find similar to these</button>
+      <div id="trioDragAll" class="draghandle" draggable="true" title="Drag all three into Premiere">⠿ Drag all to Premiere</div>
+      <button id="trioClear" class="link">Clear</button>
+      <button id="trioClose" class="icon" title="Close">×</button>
+    </div>
+    <div class="trio-slots">
+      <div class="slot" data-slot="0"></div>
+      <div class="slot" data-slot="1"></div>
+      <div class="slot" data-slot="2"></div>
+    </div>
+  </section>
+</div>
+
+<!-- ============================================================ settings -->
+<div id="settings" class="modal hidden" role="dialog" aria-label="Settings">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h1>Settings</h1>
+      <button id="settingsClose" class="icon">×</button>
+    </div>
+    <div class="tabs">
+      <button data-tab="general" class="on">General</button>
+      <button data-tab="ai">Search &amp; AI</button>
+      <button data-tab="indexing">Indexing</button>
+      <button data-tab="library">Library &amp; cache</button>
+      <button data-tab="diag">Diagnostics</button>
+    </div>
+
+    <div class="tab" data-tab="general">
+      <label class="switch"><input type="checkbox" data-setting="app.show_details"> Show clip details (length, size, fps, resolution)</label>
+      <label class="switch"><input type="checkbox" data-setting="app.auto_mark_used"> Mark images as used when I drag them out</label>
+      <label class="switch"><input type="checkbox" data-setting="app.gif_autoplay"> Autoplay animated GIFs in the image grid</label>
+      <label class="line">Previews playing at once (lower if scrolling stutters)
+        <input type="number" min="4" max="70" data-setting="app.max_playing" data-type="int"></label>
+      <label class="line">Free GPU memory after search is idle for (minutes, 0 = never)
+        <input type="number" min="0" max="240" data-setting="app.unload_models_after_min" data-type="float"></label>
+      <div class="group">
+        <h3>Used markers</h3>
+        <p class="muted small">Clear markers for the folders ticked in the sidebar, or for everything.</p>
+        <div class="row">
+          <button id="resetUsedSel">Clear for ticked folders</button>
+          <button id="resetUsedAll" class="danger">Clear all</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="tab hidden" data-tab="ai">
+      <label class="line">Default search model <select data-setting="default_model" id="setDefaultModel"></select></label>
+      <label class="switch"><input type="checkbox" data-setting="search.multi_phrasing"> Search each phrase several ways for more accurate results</label>
+      <p class="muted small">“Both models” searches with every model turned on below and merges their results. SigLIP 2 may take longer the first time while its model loads into memory; later searches should reuse the loaded model.</p>
+      <div id="modelToggles"></div>
+      <p class="muted small">Turning a model off stops indexing it. Its existing search data is kept unless you clear it.</p>
+      <div class="group video-only-settings">
+        <h3>Transcription</h3>
+        <label class="switch"><input type="checkbox" data-setting="transcription.enabled"> Transcribe speech so Audio search works</label>
+        <label class="line">Whisper model
+          <select data-setting="transcription.model_size">
+            <option value="tiny">tiny (fastest)</option>
+            <option value="base">base</option>
+            <option value="small">small (recommended)</option>
+            <option value="medium">medium (most accurate, slower)</option>
+          </select></label>
+      </div>
+      <div class="group">
+        <h3>GPU</h3>
+        <p id="aiDeviceStatus" class="muted small" role="status">Checking AI device…</p>
+        <button id="aiDeviceRefresh">Refresh AI device</button>
+        <label class="line">Precision
+          <select data-setting="indexing.precision">
+            <option value="auto">auto (recommended)</option>
+            <option value="fp16">half (fast)</option>
+            <option value="fp32">full (safest)</option>
+          </select></label>
+        <label class="line">Frames per GPU batch (lower if you get "out of memory")
+          <input type="number" min="1" max="256" data-setting="indexing.embed_batch_size" data-type="int"></label>
+        <label class="line">AI models in GPU memory at once
+          <input type="number" min="1" max="3" data-setting="indexing.gpu_models_at_once" data-type="int"></label>
+      </div>
+    </div>
+
+    <div class="tab hidden" data-tab="indexing">
+      <div id="imageIndexOptions" class="group hidden"><h3>Image indexing performance</h3>          <label class="line">Indexing profile <select id="imgIndexProfile" style="width:100%"><option value="background">Background (default)</option><option value="balanced">Balanced</option><option value="maximum">Maximum performance</option></select></label>
+          <label class="line">GPU batch <select id="imgIndexBatch"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option></select></label>
+          <label class="switch"><input type="checkbox" id="imgIndexLow" checked> Low process priority</label>
+          <label class="switch"><input type="checkbox" id="imgIndexEditors"> Pause while editing software runs</label>
+<label class="line">Thumbnail longest side <select id="imgThumbnailSize"><option value="200">200 px</option><option value="300">300 px</option><option value="400" selected>400 px (default)</option><option value="600">600 px</option><option value="800">800 px</option></select></label>
+          <label class="line">Thumbnail WebP quality <select id="imgThumbnailQuality"><option value="50">50 (smaller)</option><option value="65">65</option><option value="78" selected>78 (default)</option><option value="90">90 (higher quality)</option></select></label>
+<p class="muted small">Changes apply to the next indexing run. Thumbnail settings apply to newly generated previews; existing previews are retained. Background is recommended while editing.</p><h3>Optional image formats</h3><p class="muted small">Install optional decoders into IMGTidy’s own Python environment. Internet required. Stop indexing first and restart IMGTidy after installation.</p><div class="row"><button id="imgInstallHeif">Install HEIC / HEIF support</button><button id="imgInstallRaw">Install RAW support</button><button id="imgInstallSvg">Install basic SVG support</button></div><p id="imgDecoderStatus" class="muted small" role="status"></p></div>
+      <p class="muted small">Changes apply to clips indexed from now on.</p>
+      <label class="line">Seconds between sampled frames
+        <input type="number" min="0.5" max="10" step="0.5" data-setting="indexing.frame_interval" data-type="float"></label>
+      <label class="line">Skip near-identical frames (0 = keep all)
+        <input type="number" min="0" max="0.2" step="0.005" data-setting="indexing.dedupe_threshold" data-type="float"></label>
+      <label class="line">Preview size (short side, px)
+        <input type="number" min="144" max="480" step="2" data-setting="indexing.preview_short_side" data-type="int"></label>
+      <label class="line">Preview quality (lower = sharper, bigger)
+        <input type="number" min="18" max="40" data-setting="indexing.preview_quality" data-type="int"></label>
+      <label class="line">Preview encoder
+        <select data-setting="indexing.preview_encoder">
+          <option value="auto">auto</option><option value="nvenc">NVIDIA (NVENC)</option><option value="x264">CPU (x264)</option>
+        </select></label>
+      <label class="line">Clips processed at once (keep 1 on a single hard drive)
+        <input type="number" min="1" max="8" data-setting="indexing.decode_workers" data-type="int"></label>
+      <label class="switch"><input type="checkbox" data-setting="indexing.low_priority"> Run at low priority (keeps Premiere responsive)</label>
+      <label class="switch"><input type="checkbox" data-setting="indexing.hwaccel_decode"> Try NVIDIA video decoding</label>
+    </div>
+
+    <div class="tab hidden" data-tab="library">
+      <div id="imageCacheTools" class="group hidden">
+        <h3>Image library cleanup</h3>
+        <p class="muted small">Remove records, thumbnails and AI search vectors for images that have been deleted or moved outside their indexed folders.</p>
+        <button id="forgetDeletedImages">Forget deleted images</button>
+      </div>
+      <div id="imageStorageParts" class="group hidden">
+        <h3>Image library storage</h3>
+        <p class="muted small">These locations contain the image database, thumbnails and AI embeddings. Moving the library preserves your indexed data; manually relinking updates its stored location.</p>
+        <div id="imageStoragePaths"></div>
+        <p class="muted small">Missing cached previews are regenerated when viewed, if the original is unchanged and indexing is idle.</p>
+        <div class="row"><label>Preview cache target (GiB) <input id="imgCacheLimit" type="number" min="0" max="100000" step="0.5" value="10"></label><button id="imgTrimStorage">Trim previews now</button></div><p class="muted small"><label><input id="imgAutoTrim" type="checkbox"> Automatically trim previews after indexing</label><br>Oldest generated previews are removed first; unchanged originals and search data are retained. Missing previews regenerate when viewed.</p><button id="imgMeasureStorage">Measure image storage</button><div id="imgStorageMeasurement" class="muted small" aria-live="polite"></div>
+      </div>
+      <div id="imageFailedGroup" class="group hidden">
+        <h3>Failed images</h3><div id="imageFailedList" class="failed"></div>
+        <div class="row"><button id="imageFailedRefresh">Refresh</button><button id="imageFailedRetry">Retry on next index run</button></div>
+      </div>
+      <div id="cacheParts"></div>
+      <div class="row">
+        <button id="measureBtn">Measure sizes</button>
+        <button id="cleanupBtn">Forget deleted clips</button>
+      </div>
+      <pre id="taskOut" class="log short hidden"></pre>
+    </div>
+
+    <div class="tab hidden" data-tab="diag">
+      <p>If something isn't working, run the checks, then press <strong>Copy diagnostics</strong> and paste the result into our chat.</p>
+      <div class="row">
+        <button id="diagRun" class="primary">Run checks</button>
+        
+        <div class="spacer"></div>
+        <button id="diagCopy">Copy diagnostics</button>
+        <button id="diagLogs">Open log folder</button>
+      </div>
+      <ul id="diagList" class="checks"></ul>
+      <pre id="diagLog" class="log"></pre>
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================ popups -->
+<div id="menu" class="ctxmenu hidden" role="menu"></div>
+<div id="dialog" class="modal hidden" role="dialog">
+  <div class="modal-card small">
+    <h1 id="dlgTitle"></h1>
+    <p id="dlgText"></p>
+    <div class="row end">
+      <button id="dlgCancel">Cancel</button>
+      <button id="dlgOk" class="primary">OK</button>
+    </div>
+  </div>
+</div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="dropHint" class="drophint hidden">Drop folders to add them to the library</div>
+
+<script src="app.js"></script>
+</body>
+</html>

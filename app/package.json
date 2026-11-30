@@ -1,0 +1,14 @@
+{
+  "name": "imgtidy",
+  "productName": "IMGTidy",
+  "version": "0.4.8",
+  "private": true,
+  "description": "AI-powered search and management for large image collections",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "44.11.6"
+  }
+}

@@ -1,0 +1,27 @@
+// Test the actual sender guard and handler wrapper with mocked Electron frames.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { pathToFileURL } = require('node:url');
+const appDir = path.resolve(__dirname, '..');
+const source = fs.readFileSync(path.join(appDir, 'main.js'), 'utf8');
+const start = source.indexOf('const rendererURL =');
+const end = source.indexOf("trustedHandle('backend-info'", start);
+assert.ok(start >= 0 && end > start);
+const mainFrame = {url: pathToFileURL(path.join(appDir, 'renderer', 'index.html')).href};
+const contents = {mainFrame};
+const mainWindow = {isDestroyed: () => false, webContents: contents};
+const handlers = new Map();
+const context = {path, pathToFileURL, __dirname: appDir, mainWindow, ipcMain: {handle: (name, fn) => handlers.set(name, fn)}};
+vm.runInNewContext(source.slice(start, end) + '\ntrustedHandle("test", (_event, value) => value);', context);
+const handler = handlers.get('test');
+assert.equal(handler({sender: contents, senderFrame: mainFrame}, 42), 42);
+assert.throws(() => handler({sender: {}, senderFrame: mainFrame}), /Untrusted/);
+assert.throws(() => handler({sender: contents, senderFrame: {...mainFrame}}), /Untrusted/);
+assert.throws(() => handler({sender: contents, senderFrame: null}), /Untrusted/);
+mainFrame.url = 'https://example.com';
+assert.throws(() => handler({sender: contents, senderFrame: mainFrame}), /Untrusted/);
+assert.equal((source.match(/ipcMain\.handle\(/g) || []).length, 1);
+assert.match(source, /ipcMain\.on\('start-drag'.*\n\s*if \(!trustedRenderer\(event\)\) return;/);
+console.log('IPC sender guard regression passed');

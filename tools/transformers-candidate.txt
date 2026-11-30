@@ -1,0 +1,2 @@
+# Experimental migration floor covering advisories with known fixes in M39.
+transformers>=5.10,<6

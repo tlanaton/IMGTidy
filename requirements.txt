@@ -1,0 +1,18 @@
+# PyTorch is installed separately (the installer or setup.bat picks the GPU or CPU build).
+# Lower bounds are the versions IMGTidy was tested with.
+numpy>=2.0
+pillow>=11.0
+tqdm
+psutil
+rapidfuzz>=3.0
+huggingface_hub==2.5.0
+transformers==5.24.1
+sentencepiece
+protobuf
+open_clip_torch==3.3.0
+fastapi>=0.115
+uvicorn>=0.30
+send2trash>=1.8.2
+
+# Security floor from the Windows release audit (M40).
+setuptools>=84.1.0

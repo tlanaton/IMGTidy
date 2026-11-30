@@ -1,0 +1,20 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const source = fs.readFileSync(path.join(__dirname,'../main.js'),'utf8');
+const renderer = fs.readFileSync(path.join(__dirname,'../renderer/app.js'),'utf8');
+const handlers = new Map(), calls=[];
+const context={path:path.win32, trustedHandle:(name,fn)=>handlers.set(name,fn),fs:{promises:{realpath:async p=>{if(p.includes('missing'))throw Error('missing');return p.includes('link')?'C:\\a.exe':p;},stat:async p=>({isFile:()=>!p.includes('folder')})}},shell:{openPath:async p=>{calls.push(p);return p.includes('noassoc')?'No association':'';}}};
+vm.runInNewContext(source.slice(source.indexOf("trustedHandle('open-image'"),source.indexOf("trustedHandle('open-path'")),context);
+(async()=>{
+ const open=handlers.get('open-image');
+ assert.equal(await open(null,'C:\\images\\Photo.JPG'),null);
+ for(const p of ['C:\\a.exe\0.jpg','relative.jpg','https://example.com/a.jpg','C:\\a.exe','C:\\link.jpg','C:\\missing.jpg','C:\\folder.jpg']) assert.ok(await open(null,p),p);
+ assert.equal(await open(null,'C:\\noassoc.png'),'No association');
+ assert.deepEqual(calls,['C:\\images\\Photo.JPG','C:\\noassoc.png']);
+ assert.match(renderer,/imageAct==='open'\)openOriginalImage\(id\)/);
+ assert.match(renderer,/window\.imgtidy\.openImage\(it\.path\)/);
+ assert.match(renderer,/if\(e\.detail>1\)\{viewFullImage\(id\)/);
+ console.log('Open image regression passed');
+})().catch(e=>{console.error(e);process.exitCode=1;});
