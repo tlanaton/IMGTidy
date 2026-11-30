@@ -10,7 +10,7 @@ SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
 !ifndef VERSION
-  !define VERSION "0.4.8"
+  !define VERSION "0.4.9"
 !endif
 !define APPNAME "IMGTidy"
 !define PUBLISHER "IMGTidy"

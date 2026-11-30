@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.9 — Beta maintenance update
+
+- Sort sidebar folders by displayed name, case-insensitively with natural numeric order.
+- Remember the last selected image folder across restarts for both Add folder actions.
+- Save duplicate exclusions without rerunning detection; update affected groups in the current results and retain the current page when possible.
+- No AI model, database schema or dependency changes.
+
 ## 0.4.8 — M41 distribution candidate
 
 - Integrate the audited Electron 44.11.6 npm manifest and lockfile, remove legacy extract-zip from the declared tree.

@@ -326,7 +326,10 @@ trustedHandle('restart-backend', async () => {
 trustedHandle('backend-log', () => backendLog.slice(-300));
 
 trustedHandle('pick-folder', async (_e, opts = {}) => {
+  let defaultPath;
+  try { if (typeof opts.defaultPath === 'string' && path.isAbsolute(opts.defaultPath) && fs.statSync(opts.defaultPath).isDirectory()) defaultPath = opts.defaultPath; } catch {}
   const res = await dialog.showOpenDialog(mainWindow, {
+    ...(defaultPath ? {defaultPath} : {}),
     title: opts.title || 'Choose a folder',
     properties: ['openDirectory', ...(opts.multi ? ['multiSelections'] : []), 'createDirectory'],
   });

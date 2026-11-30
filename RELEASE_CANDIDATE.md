@@ -1,6 +1,6 @@
-# Release candidate — 0.4.8 / M41
+# Release candidate — 0.4.9 maintenance update
 
-Build on Windows x64 with Unicode NSIS 3 using `installer\build.bat`. The output is `dist\IMGTidy-Setup-0.4.8.exe`, checksum and build log. Alternatively run the manual Windows installer candidate GitHub Actions workflow (not yet executed). No compiled or signed installer is bundled. Keep the working installation separate from source.
+Build on Windows x64 with Unicode NSIS 3 using `installer\build.bat`. The output is `dist\IMGTidy-Setup-0.4.9.exe`, checksum and build log. Alternatively run the manual Windows installer candidate GitHub Actions workflow (not yet executed). No compiled or signed installer is bundled. Keep the working installation separate from source.
 
 See [distribution handoff](docs/DISTRIBUTION.md) for final acceptance, licensing, signing and GitHub release steps. See [audit evidence](docs/RELEASE_AUDIT_M41.md) for the Windows security and licence inventory.
 

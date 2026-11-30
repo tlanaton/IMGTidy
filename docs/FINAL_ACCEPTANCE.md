@@ -1,4 +1,4 @@
-# Final acceptance record — IMGTidy 0.4.8 beta.1
+# Final acceptance record — IMGTidy 0.4.9 beta.1
 
 Record evidence privately; do not publish personal paths or logs. Mark PASS, FAIL or NOT TESTED. Previous milestone successes do not constitute tests of the final artifact.
 

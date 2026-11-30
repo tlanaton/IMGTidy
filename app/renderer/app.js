@@ -1793,10 +1793,14 @@ async function refreshImageState() {
 }
 function folderIsSelected(id){return S.imageFolderIds!==null&&S.imageFolderIds.includes(id);}
 function imageOrigin(it){const folder=S.imageFolders.find(f=>f.id===it.folder_id);return folder?imageFolderLabel(folder):it.folder_name||'Unknown folder';}
+function sortImageFolders(folders) {
+  const collator=new Intl.Collator(undefined,{sensitivity:'base',numeric:true});
+  return [...folders].sort((a,b)=>collator.compare(imageFolderLabel(a),imageFolderLabel(b)) || collator.compare(String(a.path||''),String(b.path||'')) || a.id-b.id);
+}
 let imageFolderRequest=0;
 async function refreshImageFolders() {
   const request=++imageFolderRequest;
-  const folders = await imageApi('/api/images/folders'); if(request!==imageFolderRequest)return; S.imageFolders=folders;
+  const folders = await imageApi('/api/images/folders'); if(request!==imageFolderRequest)return; S.imageFolders=sortImageFolders(folders);
   const q = ($('imgFolderFilter')?.value || '').trim().toLowerCase();
   $('imgFolderList').innerHTML = S.imageFolders.filter(f=>!q || imageFolderLabel(f).toLowerCase().includes(q) || String(f.path||'').toLowerCase().includes(q)).map(f => {
     const label=imageFolderLabel(f);
@@ -1807,8 +1811,11 @@ async function refreshImageFolders() {
   const all=$('imgAllFolders').querySelector('input'); all.checked=S.imageFolderIds===null; all.indeterminate=false;
 }
 async function addImageFolders(children=false) {
-  const paths = await window.imgtidy.pickFolder({ title: children ? 'Choose a parent folder containing image folders' : 'Choose image folders', multi: !children });
+  let defaultPath;
+  try { defaultPath=localStorage.getItem('imgtidy.lastImageFolder') || undefined; } catch {}
+  const paths = await window.imgtidy.pickFolder({ title: children ? 'Choose a parent folder containing image folders' : 'Choose image folders', multi: !children, defaultPath });
   if (!paths || !paths.length) return;
+  try { localStorage.setItem('imgtidy.lastImageFolder',paths[paths.length-1]); } catch {}
   const result = await imageApi('/api/images/folders/add', children ? {parent: paths[0]} : {paths});
   await refreshImageFolders(); await refreshImageState();
   toast(`Added ${result.added.length} image folder(s).${result.skipped ? ` ${result.skipped} already added or unavailable.` : ''}`, 'ok');
@@ -2397,6 +2404,29 @@ $('imgDupKind').onchange=()=>runDuplicates(true);
 $('imgDupThreshold').onchange=()=>{if($('imgDupThreshold').checkValidity())runDuplicates();};
 $('imgDupSelect').onclick=selectNonBestDuplicates;
 $('imgDupDelete').onclick=()=>{if($('imgDupMode').checked)deleteSelectedImages();};
+// Saved exclusions only remove candidates from this snapshot; no new similarity scan.
+// Group order and remaining members stay stable. Drop groups with fewer than two members.
+function applyDuplicateExclusionsLocally(ids){
+  const removed=new Set(ids), groups=new Map();
+  for(const item of S.imageResultsAll){
+    if(!groups.has(item.duplicate_group))groups.set(item.duplicate_group,[]);
+    groups.get(item.duplicate_group).push(item);
+  }
+  S.imageResultsAll=[...groups.values()].flatMap(group=>{
+    const remaining=group.filter(item=>!removed.has(item.id));
+    if(remaining.length<2)return [];
+    if(remaining.length===group.length)return group;
+    // Retain the server's ranked order; promote first survivor if the best was excluded.
+    return remaining.map((item,i)=>({...item,recommended:i===0}));
+  });
+  // Avoid accidental deletion of old selections after recommendations change.
+  S.imageSelected.clear();S.imageAnchor=null;
+  const count=new Set(S.imageResultsAll.map(x=>x.duplicate_group)).size;
+  $('imgBannerText').textContent=$('imgBannerText').textContent.replace(/^.*? duplicate candidate groups/,`${fmtNum(count)} duplicate candidate groups`);
+  renderImageResults();
+  if(!S.imageResultsAll.length)$('imgEmpty').innerHTML='<div><strong>No duplicate groups remaining</strong>Start a new search to find more candidates.</div>';
+  updateImageSelection();
+}
 $('imgDupExcludeAll').onclick=async()=>{
   if(!duplicateReady||duplicateBusy||imageDeletionBusy||$('imgGrid').classList.contains('searching'))return;
   const selected=new Set(S.imageSelected), all=!selected.size, groups=new Map();
@@ -2406,7 +2436,7 @@ $('imgDupExcludeAll').onclick=async()=>{
   const seq=S.imageSearchSeq;duplicateBusy=true;updateDuplicateActions();
   try{if(!await confirmBox('Save duplicate exclusions?',`Exclude ${all?'all current duplicate candidates':`${selected.size} selected image(s)`} from their current groups? This does not delete any files. You can restore pairs in Manage exclusions.`,'Save exclusions'))return;
     if(seq!==S.imageSearchSeq)return;
-    await imageApi('/api/images/duplicate-exclusions',{groups:payload});toast('Duplicate exclusions saved.','ok');await runDuplicates();if(!$('imgDupExclusions').classList.contains('hidden'))await refreshDuplicateExclusions();
+    await imageApi('/api/images/duplicate-exclusions',{groups:payload});toast('Duplicate exclusions saved.','ok');if(seq===S.imageSearchSeq&&$('imgDupMode').checked){applyDuplicateExclusionsLocally(payload.flatMap(g=>g.anchors));if(!$('imgDupExclusions').classList.contains('hidden'))await refreshDuplicateExclusions();}
   }catch(e){fail(e);}finally{duplicateBusy=false;updateDuplicateActions();}
 };
 async function excludeDuplicateImage(id){
@@ -2414,11 +2444,11 @@ async function excludeDuplicateImage(id){
   const item=S.imageResultsAll.find(x=>x.id===id);if(!item)return;
   const peers=S.imageResultsAll.filter(x=>x.duplicate_group===item.duplicate_group&&x.id!==id).map(x=>x.id);
   if(!peers.length)return;
-  duplicateBusy=true;updateDuplicateActions();
+  const seq=S.imageSearchSeq;duplicateBusy=true;updateDuplicateActions();
   try{
     await imageApi('/api/images/duplicate-exclusions',{anchor_id:id,peer_ids:peers});
     toast('Excluded from this group. Restore in Manage exclusions.','ok');
-    if($('imgDupMode').checked){await runDuplicates();if(!$('imgDupExclusions').classList.contains('hidden'))await refreshDuplicateExclusions();}
+    if(seq===S.imageSearchSeq&&$('imgDupMode').checked){applyDuplicateExclusionsLocally([id]);if(!$('imgDupExclusions').classList.contains('hidden'))await refreshDuplicateExclusions();}
   }catch(e){fail(e);}finally{duplicateBusy=false;updateDuplicateActions();}
 }
 async function refreshDuplicateExclusions(){
