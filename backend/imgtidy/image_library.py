@@ -79,7 +79,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS image_folders (
     id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE,
     name TEXT NOT NULL, added_at REAL NOT NULL, last_scan_at REAL,
-    online INTEGER NOT NULL DEFAULT 1
+    online INTEGER NOT NULL DEFAULT 1, removed INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY,
@@ -106,6 +106,13 @@ CREATE TABLE IF NOT EXISTS image_failures (
     stage TEXT NOT NULL, error TEXT NOT NULL, failed_at REAL NOT NULL,
     PRIMARY KEY(image_id, stage)
 );
+CREATE TABLE IF NOT EXISTS sorting_decisions (
+    sha256 TEXT PRIMARY KEY, decision TEXT NOT NULL CHECK(decision IN ('keep','reject')), updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sorting_examples (
+    sha256 TEXT NOT NULL, model_key TEXT NOT NULL, fingerprint TEXT NOT NULL, dim INTEGER NOT NULL, vector BLOB NOT NULL,
+    PRIMARY KEY(sha256,model_key,fingerprint)
+);
 CREATE TABLE IF NOT EXISTS duplicate_exclusions (
     id INTEGER PRIMARY KEY, image_a INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
     image_b INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
@@ -127,6 +134,8 @@ def connect_image_db(path: str | Path) -> sqlite3.Connection:
         conn.execute("PRAGMA foreign_keys=ON")
         conn.executescript(SCHEMA)
         # Additive migrations keep existing user libraries intact.
+        if "removed" not in {r[1] for r in conn.execute("PRAGMA table_info(image_folders)")}:
+            conn.execute("ALTER TABLE image_folders ADD COLUMN removed INTEGER NOT NULL DEFAULT 0")
         columns = {r[1] for r in conn.execute("PRAGMA table_info(images)")}
         if "used" not in columns:
             conn.execute("ALTER TABLE images ADD COLUMN used INTEGER NOT NULL DEFAULT 0")
@@ -173,8 +182,11 @@ def add_image_folder(conn: sqlite3.Connection, folder: str | Path) -> int:
     path = Path(folder).resolve()
     if not path.is_dir():
         raise NotADirectoryError(str(path))
-    row = conn.execute("SELECT id FROM image_folders WHERE path=?", (str(path),)).fetchone()
+    row = conn.execute("SELECT id,removed FROM image_folders WHERE path=?", (str(path),)).fetchone()
     if row:
+        if row["removed"]:
+            conn.execute("UPDATE image_folders SET removed=0,last_scan_at=NULL WHERE id=?", (row["id"],))
+            conn.commit()
         return int(row["id"])
     cur = conn.execute(
         "INSERT INTO image_folders(path,name,added_at) VALUES(?,?,?)",
@@ -186,7 +198,7 @@ def add_image_folder(conn: sqlite3.Connection, folder: str | Path) -> int:
 
 def scan_image_folder(conn: sqlite3.Connection, folder_id: int,
                       extensions: set[str] | None = None) -> ImageScanResult:
-    folder = conn.execute("SELECT * FROM image_folders WHERE id=?", (folder_id,)).fetchone()
+    folder = conn.execute("SELECT * FROM image_folders WHERE id=? AND removed=0", (folder_id,)).fetchone()
     if not folder:
         raise LookupError(f"Unknown image folder id {folder_id}")
     root = Path(folder["path"])

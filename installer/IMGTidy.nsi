@@ -10,7 +10,7 @@ SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
 !ifndef VERSION
-  !define VERSION "0.4.9"
+  !define VERSION "0.5.0"
 !endif
 !define APPNAME "IMGTidy"
 !define PUBLISHER "IMGTidy"
@@ -272,6 +272,7 @@ Section "IMGTidy app" SecApp
   File "${SOURCE_ROOT}${SRCSEP}backend${SRCSEP}imgtidy${SRCSEP}scanner.py"
   File "${SOURCE_ROOT}${SRCSEP}backend${SRCSEP}imgtidy${SRCSEP}search.py"
   File "${SOURCE_ROOT}${SRCSEP}backend${SRCSEP}imgtidy${SRCSEP}server.py"
+  File "${SOURCE_ROOT}${SRCSEP}backend${SRCSEP}imgtidy${SRCSEP}sorting.py"
   File "${SOURCE_ROOT}${SRCSEP}backend${SRCSEP}imgtidy${SRCSEP}svg_decode.py"
   SetOutPath "$INSTDIR\engine"
   File "${SOURCE_ROOT}${SRCSEP}requirements.txt"

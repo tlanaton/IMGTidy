@@ -1546,9 +1546,9 @@ $('resetUsedSel').onclick = () => {
 };
 $('resetUsedAll').onclick = () => resetUsed(null);
 $('forgetDeletedImages').onclick = async () => {
-  const ok = await confirmBox('Forget deleted images?', 'Remove missing image records, cached thumbnails and their AI search vectors from the IMGTidy library? Original files are not touched.', 'Forget deleted images', true);
+  const ok = await confirmBox('Forget deleted images?', 'Remove missing and untracked image records, cached thumbnails and their AI search vectors from the IMGTidy library? Original files are not touched.', 'Forget deleted images', true);
   if (!ok) return;
-  try { const r = await imageApi('/api/images/cleanup', {}); toast(`Forgot ${fmtNum(r.removed)} missing image(s); reclaimed ${fmtSize(r.bytes_freed)}.`, 'ok'); await refreshImageFolders(); await refreshImageState(); await loadImagePage(true, true); } catch (e) { fail(e); }
+  try { const r = await imageApi('/api/images/cleanup', {}); toast(`Forgot ${fmtNum(r.removed)} missing or untracked image(s); reclaimed ${fmtSize(r.bytes_freed)}.`, 'ok'); await refreshImageFolders(); await refreshImageState(); await loadImagePage(true, true); } catch (e) { fail(e); }
 };
 
 // ---------------------------------------------------------------------- library & cache tab
@@ -1873,7 +1873,8 @@ async function pollImageIndex() {
       S.imageWasRunning=false; S.imageIndexPhase='idle';
       $('imgIndex').textContent='Index new images';
       await refreshImageFolders(); await refreshImageState();
-      if(S.imageSearchSpec) await loadImagePage(true);
+      if(sortingActive){toast('Index updated. Refresh Sorting ranking when ready.');}
+      else if(S.imageSearchSpec) await loadImagePage(true);
       else await loadImagePage(true,true);
       if(st.cache_trim_error)toast('Cache maintenance skipped: '+st.cache_trim_error,'error');
       else if(st.cache_trim)toast(`Cache maintenance removed ${fmtNum(st.cache_trim.removed)} previews. ${st.cache_trim.target_met?'Target reached.':'Target not reached.'}`,'ok');
@@ -1889,32 +1890,43 @@ function sortImageResults(items) {
   if(mode!=='relevance' || !S.imageSearchSpec) arr.sort((a,b)=>{const x=val(a),y=val(b);return (x<y?-1:x>y?1:0)*(desc?-1:1);});
   return arr;
 }
-let gridPreviewUrls=new Set(),gridPreviewGeneration=0,gridPreviewObserver=null;
+let gridPreviewUrls=new Set(),gridPreviewGeneration=0,gridPreviewObserver=null,gridRenderedSorting=false;
 function renderImageResults() {
   ++gridPreviewGeneration;
   gridPreviewObserver?.disconnect();gridPreviewObserver=null;
-  for(const url of gridPreviewUrls)URL.revokeObjectURL(url);gridPreviewUrls.clear();
   const dup=S.imageSearchSpec?.mode==='duplicates';
-  const visible=S.imageResultsAll.filter(it=>dup || !$('imgHideUsed')?.checked || !it.used);
+  const sorting=S.imageSearchSpec?.mode==='sorting';
+  const reuse=sorting&&gridRenderedSorting;
+  if(!reuse){for(const url of gridPreviewUrls)URL.revokeObjectURL(url);gridPreviewUrls.clear();}
+  gridRenderedSorting=sorting;
+  const visible=S.imageResultsAll.filter(it=>sorting || dup || !$('imgHideUsed')?.checked || !it.used);
   const browsing=!S.imageSearchSpec;
   const size=imagePageSize(), total=browsing?S.imageTotal:visible.length, pages=Math.max(1,Math.ceil(total/size));
   S.imageOffset=Math.min(S.imageOffset,Math.max(0,(pages-1)*size));
-  const items=browsing?S.imageResultsAll:(dup?visible:sortImageResults(visible)).slice(S.imageOffset,S.imageOffset+size);
+  const items=browsing?S.imageResultsAll:(dup||sorting?visible:sortImageResults(visible)).slice(S.imageOffset,S.imageOffset+size);
   $('imgResultCount').textContent=S.imageSearchSpec ? `${fmtNum(total)} results` : `${fmtNum(total)} images indexed`;
   $('imgResultCount').title=browsing?'Browse all pages; Ctrl+A and Shift selection apply to the current page.':'Number of returned images in the current view.';
   $('imgPageInfo').textContent=`Page ${Math.floor(S.imageOffset/size)+1} of ${pages}`;
   $('imgPageInfo').title=browsing?'Normal browsing selects images on the current page only.':'Search and duplicate selections span all returned pages.';
   $('imgPageJump').max=pages;$('imgPageJump').value=Math.floor(S.imageOffset/size)+1;
   $('imgPrev').disabled=S.imageOffset<=0; $('imgNext').disabled=S.imageOffset+size>=total;
-  $('imgGrid').innerHTML=items.map((it,i)=>`${dup&&(i===0||items[i-1].duplicate_group!==it.duplicate_group)?`<div class="dup-group-heading">${esc(it.duplicate_kind)} group ${it.duplicate_group} · review before deleting</div>`:``}<article class="image-tile${S.imageSelected.has(it.id)?' selected':''}" data-image-id="${it.id}" tabindex="0" draggable="true"><div class="image-thumb ${it.height>it.width?'portrait':'landscape'}">${dup&&it.recommended?'<span class="dup-recommended">Best quality</span>':''}${it.used?'<span class="used-indicator">Used</span>':''}<img data-thumb-id="${it.id}" data-ext="${esc(it.ext||'')}" alt="" loading="lazy"></div><div class="image-tile-info"><strong title="${esc(it.filename)}">${esc(String(it.filename||'').split(/[\\\\/]/).pop())}</strong><span>${fmtNum(it.width||0)} × ${fmtNum(it.height||0)} · ${fmtSize(it.size)}${dup?` · ${esc(it.format||it.ext||'')}`:``}${it.score!=null?` · ${Math.round(it.score*100)}% match`:''}</span><span class="image-origin" title="${esc(it.path||imageOrigin(it))}">Folder: ${esc(imageOrigin(it))}</span></div><div class="image-tile-actions"><button data-image-act="open" title="Open original in default image application">Open</button>${dup?'<button data-image-act="not-duplicate">Not duplicate</button>':'<button data-image-act="similar">Similar</button>'}</div></article>`).join('');
+  const tileMarkup=(it,i)=>`${dup&&(i===0||items[i-1].duplicate_group!==it.duplicate_group)?`<div class="dup-group-heading">${esc(it.duplicate_kind)} group ${it.duplicate_group} · review before deleting</div>`:``}<article class="image-tile${S.imageSelected.has(it.id)?' selected':''}" data-image-id="${it.id}" tabindex="0" draggable="true"><div class="image-thumb ${it.height>it.width?'portrait':'landscape'}">${dup&&it.recommended?'<span class="dup-recommended">Best quality</span>':''}${it.used?'<span class="used-indicator">Used</span>':''}<img data-thumb-id="${it.id}" data-ext="${esc(it.ext||'')}" alt="" loading="lazy"></div><div class="image-tile-info"><strong title="${esc(it.filename)}">${esc(String(it.filename||'').split(/[\\\\/]/).pop())}</strong><span>${fmtNum(it.width||0)} × ${fmtNum(it.height||0)} · ${fmtSize(it.size)}${dup?` · ${esc(it.format||it.ext||'')}`:``}${it.score!=null?` · ${Math.round(it.score*100)}% match`:''}</span><span class="image-origin" title="${esc(it.path||imageOrigin(it))}">Folder: ${esc(imageOrigin(it))}</span></div><div class="image-tile-actions">${sorting?`<button data-image-act="keep" ${$('sortingView').value==='keep'?'disabled':''}>Keep</button><button data-image-act="reject" ${$('sortingView').value==='reject'?'disabled':''}>Reject</button>`:`<button data-image-act="open" title="Open original in default image application">Open</button>${dup?'<button data-image-act="not-duplicate">Not duplicate</button>':'<button data-image-act="similar">Similar</button>'}`}</div></article>`;
+  if(reuse){
+    const grid=$('imgGrid'), wanted=new Set(items.map(x=>x.id)), old=new Map();
+    for(const node of [...grid.children]){const id=Number(node.dataset.imageId);if(wanted.has(id))old.set(id,node);else{const url=node.querySelector('img')?.src;if(gridPreviewUrls.delete(url))URL.revokeObjectURL(url);node.remove();}}
+    let cursor=grid.firstElementChild;
+    for(let i=0;i<items.length;i++){const it=items[i];let node=old.get(it.id);if(!node){const template=document.createElement('template');template.innerHTML=tileMarkup(it,i);node=template.content.firstElementChild;}
+      if(node!==cursor)grid.insertBefore(node,cursor);cursor=node.nextElementSibling;}
+  }else $('imgGrid').innerHTML=items.map(tileMarkup).join('');
   show('imgEmpty',!total);
-  if(!total) $('imgEmpty').innerHTML='<div><strong>No matching images</strong>Try a different description or add/index another folder.</div>';
+  if(!total) $('imgEmpty').innerHTML=sorting?'<div><strong>No images in this review queue</strong>Refresh ranking or switch to Rejected / Kept.</div>':'<div><strong>No matching images</strong>Try a different description or add/index another folder.</div>';
   loadImageThumbnails(items).catch(()=>{});
   updateImageSelection();
 }
 async function loadImagePage(reset=false, preserveSearch=false) {
   if(imageDeletionBusy||duplicateBusy)return;
   if(reset) S.imageOffset=0;
+  if(sortingActive) return loadSorting();
   if($('imgDupMode').checked) return runDuplicates(true);
   const spec=preserveSearch?null:S.imageSearchSpec;
   if(!spec) return loadBrowsePage();
@@ -1945,7 +1957,7 @@ async function loadImageThumbnails(items) {
     for(const entry of entries){if(!entry.isIntersecting)continue;gridPreviewObserver.unobserve(entry.target);const item=byId.get(Number(entry.target.dataset.thumbId));if(item)queue.push(item);}
     pump();
   },{root:$('imgViewport'),rootMargin:'400px 0px'});
-  $('imgGrid').querySelectorAll('[data-thumb-id]').forEach(img=>gridPreviewObserver.observe(img));
+  $('imgGrid').querySelectorAll('[data-thumb-id]').forEach(img=>{if(!img.dataset.loaded)gridPreviewObserver.observe(img);});
 }
 function updateImageSelection() {
   document.querySelectorAll('.image-tile').forEach(el=>el.classList.toggle('selected',S.imageSelected.has(Number(el.dataset.imageId))));
@@ -1953,6 +1965,7 @@ function updateImageSelection() {
   show('imgClearSelection',S.imageSelected.size>0);
   show('imgCompare',true);$('imgCompare').disabled=false;$('imgCompare').title='Open Splitscreen View (up to three images)';
   updateDuplicateActions();
+  if(typeof updateSortingControls==='function')updateSortingControls();
 }
 async function openOriginalImage(id) {
   try {
@@ -1968,7 +1981,7 @@ async function viewFullImage(id) {
     if(!r.ok) throw new Error(await r.text());
     const blob=await r.blob(),url=URL.createObjectURL(blob),im=$('imageViewerImg');
     if(im.dataset.objectUrl) URL.revokeObjectURL(im.dataset.objectUrl);
-    im.dataset.objectUrl=url; im.src=url;
+    im.dataset.objectUrl=url;im.dataset.imageId=String(id); im.src=url;
     const it=S.imageResultsAll.find(x=>x.id===id);
     $('imageViewerCaption').textContent=it?`${it.filename} · ${it.width} × ${it.height} · ${fmtSize(it.size)}`:'';
     show('imageViewer',true);
@@ -2030,7 +2043,7 @@ async function fetchImageSearch(spec){
   return {items,banner:`Results for “${query||'all images'}”${exclude?` · Not: ${exclude}`:''} · ${modelLabel(model)||model} · ${fmtNum(items.length)} ranked images (up to ${fmtNum(IMAGE_SEARCH_LIMIT)}) · ${((performance.now()-started)/1000).toFixed(2)} s`};
 }
 async function applyImageSearch(spec){
-  if(imageDeletionBusy||duplicateBusy)return;
+  if(imageDeletionBusy||duplicateBusy||sortingActive)return;
   if($('imgDupMode').checked){duplicatePrevious={spec,items:[],banner:''};return runDuplicates(true);}
   if(!spec){S.imageOffset=0;return loadBrowsePage();}
   const seq=++S.imageSearchSeq;S.imageSearchSpec=spec;S.imageSelected.clear();S.imageAnchor=null;updateImageSelection();
@@ -2076,10 +2089,30 @@ async function resetUsed(folderId) {
   try { const r=await imageApi('/api/images/used/reset',{folder_id:folderId}); toast(`Reset ${fmtNum(r.reset)} used tag(s).`,'ok'); if(S.imageSearchSpec) await loadImagePage(true); else await loadImagePage(true,true); await refreshImageFolders(); }
   catch(err){fail(err);}
 }
+async function removeImageFolder(id) {
+  if(imageDeletionBusy||duplicateBusy||$('imgGrid').classList.contains('searching'))return toast('Finish the current operation first.','error');
+  const folder=S.imageFolders.find(f=>f.id===id);if(!folder)return;
+  const ok=await confirmBox('Remove folder from IMGTidy?',`Remove ${imageFolderLabel(folder)} from the library? No original files or folders will be deleted. Cached thumbnails and AI data can be cleared later using Forget deleted images in Settings.`,'Remove folder');
+  if(!ok||imageDeletionBusy||duplicateBusy||$('imgGrid').classList.contains('searching'))return;
+  imageDeletionBusy=true;updateDuplicateActions();
+  let removed=false;
+  try {
+    await imageApi('/api/images/folders/remove',{folder_id:id});removed=true;
+    if(S.imageFolderIds!==null)S.imageFolderIds=S.imageFolderIds.filter(fid=>fid!==id);
+    S.imageSelected.clear();S.imageAnchor=null;
+    if(compareItems.some(it=>it?.folder_id===id))$('compareClose').click();
+    // Reference-based searches may point to a now-untracked image; reset them.
+    const spec=$('imgDupMode').checked?duplicatePrevious?.spec:S.imageSearchSpec;
+    if(spec?.similarId||spec?.referenceIds){if($('imgDupMode').checked)duplicatePrevious=null;else S.imageSearchSpec=null;}
+    await refreshImageFolders();await refreshImageState();
+    toast('Folder removed from IMGTidy. Original files are untouched.','ok');
+  } catch(e){fail(e);} finally {imageDeletionBusy=false;updateDuplicateActions();}
+  if(removed)await loadImagePage(true);
+}
 $('imgAllFolders').addEventListener('contextmenu',e=>{e.preventDefault();openMenu(e.clientX,e.clientY,[{label:'Reset all used tags',action:()=>resetUsed(null)}]);});
-$('imgFolderList').addEventListener('contextmenu',e=>{const row=e.target.closest('[data-image-folder]');if(!row)return;e.preventDefault();const id=Number(row.dataset.imageFolder);openMenu(e.clientX,e.clientY,[{label:'Open folder',action:async()=>{await changeImageFolders([id]);}},{label:'Reset used tags in this folder',action:()=>resetUsed(id)}]);});
+$('imgFolderList').addEventListener('contextmenu',e=>{const row=e.target.closest('[data-image-folder]');if(!row)return;e.preventDefault();const id=Number(row.dataset.imageFolder);openMenu(e.clientX,e.clientY,[{label:'Open folder',action:async()=>{await changeImageFolders([id]);}},{label:'Reset used tags in this folder',action:()=>resetUsed(id)},'-',{label:'Remove folder…',action:()=>removeImageFolder(id).catch(fail)}]);});
 $('imgAiSearch').onclick=()=>runImageAiSearch();
-$('imgModelSel').onchange=()=>{if($('imgDupMode').checked&&$('imgDupKind').value==='ai'&&!duplicatePrevious?.spec&&!imageDeletionBusy&&!duplicateBusy)return runDuplicates();const spec=$('imgDupMode').checked?duplicatePrevious?.spec:S.imageSearchSpec;if(spec&&spec.mode!=='color'&&!imageDeletionBusy&&!duplicateBusy)applyImageSearch({...spec,model_key:$('imgModelSel').value});};
+$('imgModelSel').onchange=()=>{if(sortingActive){toast('Model changed. Refresh ranking to apply.');return;}if($('imgDupMode').checked&&$('imgDupKind').value==='ai'&&!duplicatePrevious?.spec&&!imageDeletionBusy&&!duplicateBusy)return runDuplicates();const spec=$('imgDupMode').checked?duplicatePrevious?.spec:S.imageSearchSpec;if(spec&&spec.mode!=='color'&&!imageDeletionBusy&&!duplicateBusy)applyImageSearch({...spec,model_key:$('imgModelSel').value});};
 let imageReferenceUrl=null;
 function clearImageReference(){
   if(imageReferenceUrl) URL.revokeObjectURL(imageReferenceUrl);
@@ -2243,14 +2276,14 @@ $('imgGrid').addEventListener('click',e=>{
   const action=e.target.closest('[data-image-act]');
   const tile=e.target.closest('.image-tile'); if(!tile)return;
   const id=Number(tile.dataset.imageId);
-  if(action){if(action.dataset.imageAct==='open')openOriginalImage(id);else if(action.dataset.imageAct==='not-duplicate') excludeDuplicateImage(id);else showSimilarImages(id);return;}
+  if(action){if(['keep','reject'].includes(action.dataset.imageAct)){sortingDecide([id],action.dataset.imageAct);return;}if(action.dataset.imageAct==='open')openOriginalImage(id);else if(action.dataset.imageAct==='not-duplicate') excludeDuplicateImage(id);else showSimilarImages(id);return;}
   if(e.detail>1){viewFullImage(id);return;}
   if($('imgDupMode').checked && ($('imgGrid').classList.contains('searching')||duplicateBusy||!duplicateReady))return;
   const ids=[...S.imageResultsAll].map(x=>x.id),idx=ids.indexOf(id);
   if(e.shiftKey && S.imageAnchor!=null){const a=ids.indexOf(S.imageAnchor),lo=Math.min(a,idx),hi=Math.max(a,idx);S.imageSelected.clear();ids.slice(lo,hi+1).forEach(x=>S.imageSelected.add(x));}
   else if(e.ctrlKey||e.metaKey){S.imageSelected.has(id)?S.imageSelected.delete(id):S.imageSelected.add(id);S.imageAnchor=id;}
   else {S.imageSelected.clear();S.imageSelected.add(id);S.imageAnchor=id;}
-  updateImageSelection();
+  updateImageSelection();if(sortingActive)tile.focus({preventScroll:true});
 });
 $('imgGrid').addEventListener('dragstart', e => {
   if($('imgGrid').classList.contains('searching')||imageDeletionBusy||duplicateBusy){e.preventDefault();return;}
@@ -2277,10 +2310,11 @@ $('imgGrid').addEventListener('dragstart', e => {
   }
 });
 $('imgGrid').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.target.closest('button')){const t=e.target.closest('.image-tile');if(t)viewFullImage(Number(t.dataset.imageId));}});
-$('imageViewerClose').onclick=()=>{const im=$('imageViewerImg');if(im.dataset.objectUrl)URL.revokeObjectURL(im.dataset.objectUrl);im.removeAttribute('src');show('imageViewer',false);};
+$('imageViewerClose').onclick=()=>{const im=$('imageViewerImg');if(im.dataset.objectUrl)URL.revokeObjectURL(im.dataset.objectUrl);im.removeAttribute('src');delete im.dataset.imageId;show('imageViewer',false);};
 $('imageViewer').addEventListener('click',e=>{if(e.target.id==='imageViewer')$('imageViewerClose').click();});
 document.addEventListener('keydown',e=>{
   if(!S.imageMode)return;
+  if(sortingActive && $('imageViewer').classList.contains('hidden') && ['Delete','Backspace'].includes(e.key))return;
   if(e.key==='Escape' && !$('imageCompare').classList.contains('hidden') && $('imageViewer').classList.contains('hidden')){$('compareClose').click();return;}
   if(e.target.closest?.('#imageCompare'))return;
   if(e.key==='Escape' && !$('imageViewer').classList.contains('hidden')){$('imageViewerClose').click();return;}
@@ -2289,6 +2323,7 @@ document.addEventListener('keydown',e=>{
 });
 let imageDeletionBusy=false;
 async function deleteSelectedImages() {
+  if(sortingActive)return recycleSorting();
   if(imageDeletionBusy||duplicateBusy||$('imgGrid').classList.contains('searching')||($('imgDupMode').checked&&!duplicateReady)){toast('Finish the current search before deleting images.','error');return;}
   const ids=[...S.imageSelected]; if(!ids.length)return;
   const seq=S.imageSearchSeq, isDup=$('imgDupMode').checked, selected=new Set(ids);
@@ -2321,7 +2356,7 @@ function compareTargets(v){return $('compareSync').checked?compareViews.filter(B
 function resetCompare(v,actual=false){for(const t of compareTargets(v)){t.zoom=1;t.actual=actual;t.x=t.y=0;applyCompare(t);}}
 function setCompareSlot(i,item){compareItems[i]=item;renderCompareSlot(i);}
 function renderCompareSlot(i){
-  $('compareSimilar').disabled=!compareItems.some(Boolean);
+  $('compareSimilar').disabled=sortingActive||!compareItems.some(Boolean);
   releaseCompare(i);const slot=$('compareSlots').children[i],item=compareItems[i];if(!slot)return;
   slot.innerHTML=`<div class="compare-label" title="${esc(item?.path||'')}">${item?esc(item.filename):'Slot '+(i+1)}</div><div class="compare-stage" tabindex="0"><span class="compare-placeholder">${item?'Loading full-resolution image…':'Drop an image here'}</span></div><div class="compare-meta muted small">${item?`${fmtNum(item.width||0)} × ${fmtNum(item.height||0)} · ${fmtSize(item.size)} · ${esc(imageOrigin(item))}`:'Empty slot'}</div><div class="compare-actions"><button data-c="fit" ${item?'':'disabled'}>Fit</button><button data-c="actual" ${item?'':'disabled'}>100%</button><span class="compare-zoom small muted"></span><span class="spacer"></span><button data-c="swap" ${i===2?'disabled':''} title="Swap with next slot">⇄</button><button data-c="clear" ${item?'':'disabled'} title="Clear slot">×</button></div>`;
   const stage=slot.querySelector('.compare-stage');slot.ondragover=e=>{if(e.dataTransfer.types.includes('application/x-imgtidy-image')){e.preventDefault();e.dataTransfer.dropEffect='copy';}};slot.ondrop=e=>{const id=Number(e.dataTransfer.getData('application/x-imgtidy-image'));const it=S.imageResultsAll.find(x=>x.id===id);if(it){e.preventDefault();setCompareSlot(i,it);}};
@@ -2334,7 +2369,7 @@ function renderCompareSlot(i){
 }
 function openImageComparison(){if(!$('imageCompare').classList.contains('hidden'))return;const chosen=[...S.imageSelected].slice(0,3).map(id=>S.imageResultsAll.find(x=>x.id===id)).filter(Boolean);for(let i=0;i<3;i++)compareItems[i]=chosen[i]||null;show('imageCompare',true);$('compareSlots').innerHTML='<section class="compare-slot"></section>'.repeat(3);for(let i=0;i<3;i++)renderCompareSlot(i);}
 $('imgCompare').onclick=openImageComparison;
-$('compareSimilar').onclick=()=>{const referenceIds=[...new Set(compareItems.filter(Boolean).map(x=>x.id))];if(referenceIds.length)return applyImageSearch({referenceIds,model_key:$('imgModelSel').value||S.state.default_model});};
+$('compareSimilar').onclick=()=>{if(sortingActive)return;const referenceIds=[...new Set(compareItems.filter(Boolean).map(x=>x.id))];if(referenceIds.length)return applyImageSearch({referenceIds,model_key:$('imgModelSel').value||S.state.default_model});};
 $('compareFit').onclick=()=>compareViews.filter(Boolean).forEach(v=>resetCompare(v));
 $('compareActual').onclick=()=>compareViews.filter(Boolean).forEach(v=>resetCompare(v,true));
 $('compareClose').onclick=()=>{show('imageCompare',false);for(let i=0;i<3;i++){releaseCompare(i);compareItems[i]=null;}$('compareSlots').innerHTML='';};
@@ -2387,12 +2422,14 @@ async function runDuplicates(refreshScope=false){
   }catch(e){if(seq===S.imageSearchSeq){$('imgResultCount').textContent='Duplicate search failed';fail(e);}}finally{if(seq===S.imageSearchSeq){$('imgGrid').classList.remove('searching');updateDuplicateActions();}}
 }
 async function leaveDuplicateMode(){
+  if(typeof syncLibraryModes==='function')syncLibraryModes();
   ++S.imageSearchSeq;duplicateReady=false;$('imgGrid').classList.remove('searching');show('imgDupControls',false);show('imgDupExclusions',false);show('imgDupRestore',false);
   const previous=duplicatePrevious;duplicatePrevious=null;duplicateSearchScope=null;
   S.imageSelected.clear();S.imageAnchor=null;S.imageOffset=0;S.imageSearchSpec=previous?.spec||null;
   await applyImageSearch(previous?.spec||null);
 }
 $('imgDupMode').onchange=()=>{
+  if(typeof syncLibraryModes==='function')syncLibraryModes();
   if($('imgDupMode').checked){
     if($('imgGrid').classList.contains('searching')||imageDeletionBusy){$('imgDupMode').checked=false;toast('Finish the current operation first.','error');return;}
     duplicatePrevious={spec:S.imageSearchSpec,items:S.imageResultsAll.slice(),folder_ids:S.imageFolderIds,banner:$('imgBannerText').textContent};
@@ -2456,3 +2493,132 @@ async function refreshDuplicateExclusions(){
 }
 $('imgDupManage').onclick=refreshDuplicateExclusions;
 $('imgDupRestore').onclick=async()=>{if(duplicateBusy||imageDeletionBusy||!duplicateReady||!$('imgDupMode').checked)return;duplicateBusy=true;updateDuplicateActions();try{const ids=$('imgDupExclusions').value.split(',').map(Number);await imageApi('/api/images/duplicate-exclusions',{ids,restore:true});await refreshDuplicateExclusions();if($('imgDupMode').checked)await runDuplicates();}catch(e){fail(e);}finally{duplicateBusy=false;updateDuplicateActions();}};
+
+// Sorting uses a stable, explicitly refreshed snapshot. Decisions never re-run ranking.
+let sortingActive=false, sortingSnapshot=[], sortingUndoStack=[], sortingBusy=false, sortingStats={}, sortingUnranked=0, sortingPendingCache=null, sortingLoadedView='pending';
+function sortingScopeKey(){return JSON.stringify(S.imageFolderIds===null?null:[...S.imageFolderIds].sort((a,b)=>a-b));}
+function syncLibraryModes(){
+  for(const [id,active] of [['imgModeImages',!sortingActive&&!$('imgDupMode').checked],['imgModeDuplicates',!sortingActive&&$('imgDupMode').checked],['imgModeSorting',sortingActive]])$(id).setAttribute('aria-pressed',String(active));
+  document.body.classList.toggle('sorting-mode',sortingActive);
+  show('imgSortingControls',sortingActive);if(!sortingActive){show('sortingPrefs',false);for(const id of ['imgModeImages','imgModeDuplicates','imgModeSorting'])$(id).disabled=false;}else updateSortingControls();
+}
+async function switchLibraryMode(mode){
+  if(imageDeletionBusy||duplicateBusy||sortingBusy||$('imgGrid').classList.contains('searching'))return toast('Finish the current operation first.');
+  if(mode==='sorting'){
+    if(sortingActive)return;
+    if($('imgDupMode').checked){$('imgDupMode').checked=false;await leaveDuplicateMode();}
+    sortingActive=true;sortingUndoStack=[];sortingPendingCache=null;$('sortingView').value='pending';syncLibraryModes();await loadSorting();return;
+  }
+  if(sortingActive){sortingActive=false;sortingSnapshot=[];sortingUndoStack=[];sortingPendingCache=null;syncLibraryModes();S.imageSearchSpec=null;S.imageOffset=0;await loadBrowsePage();}
+  const checked=mode==='duplicates';if($('imgDupMode').checked!==checked){$('imgDupMode').checked=checked;$('imgDupMode').onchange();}syncLibraryModes();
+}
+for(const [id,mode] of [['imgModeImages','images'],['imgModeDuplicates','duplicates'],['imgModeSorting','sorting']])$(id).onclick=()=>switchLibraryMode(mode).catch(fail);
+function sortingProfile(){return {framing:$('sortingFraming').value,clothing:$('sortingClothing').value,face:$('sortingFace').value,learning:$('sortingLearning').checked};}
+try{const p=JSON.parse(localStorage.getItem('imgtidy.sortingProfile')||'null');if(p){for(const [id,key] of [['sortingFraming','framing'],['sortingClothing','clothing'],['sortingFace','face']])if([...$(id).options].some(o=>o.value===p[key]))$(id).value=p[key];$('sortingLearning').checked=p.learning!==false;}}catch{}
+for(const id of ['sortingFraming','sortingClothing','sortingFace','sortingLearning'])$(id).onchange=()=>{try{localStorage.setItem('imgtidy.sortingProfile',JSON.stringify(sortingProfile()));}catch{}toast('Preferences saved. Refresh ranking to apply.');};
+$('sortingPrefsBtn').onclick=()=>show('sortingPrefs',$('sortingPrefs').classList.contains('hidden'));
+try{const limit=localStorage.getItem('imgtidy.sortingLimit');if([...$('sortingLimit').options].some(o=>o.value===limit))$('sortingLimit').value=limit;}catch{}
+function showSortingSnapshot(){
+  if(sortingLoadedView==='pending'&&sortingPendingCache?.scope===sortingScopeKey())sortingPendingCache.items=sortingSnapshot;
+  let limit=$('sortingLimit').value;
+  let n=$('sortingView').value!=='pending'||limit==='all'?sortingSnapshot.length:limit.endsWith('%')?Math.ceil(sortingSnapshot.length*parseInt(limit)/100):Number(limit);
+  S.imageResultsAll=sortingSnapshot.slice(0,n);S.imageTotal=S.imageResultsAll.length;
+  const visibleIds=new Set(S.imageResultsAll.map(it=>it.id));S.imageSelected=new Set([...S.imageSelected].filter(id=>visibleIds.has(id)));
+  $('sortingStats').textContent=`${fmtNum(sortingStats.keep||0)} kept · ${fmtNum(sortingStats.reject||0)} rejected (learned examples, all folders)`;
+  $('imgBannerText').textContent=$('sortingView').value==='pending'?`Least suitable first · ${fmtNum(sortingSnapshot.length)} ranked · ${fmtNum(sortingUnranked)} not ranked (index needed)`:`${$('sortingView').value==='reject'?'Rejected':'Kept'} images in selected folders`;
+  show('imgBanner',true);renderImageResults();
+}
+async function loadSorting(useCached=false){
+  if(!sortingActive||sortingBusy||imageDeletionBusy)return;
+  const scope=sortingScopeKey(),view=$('sortingView').value;
+  if(sortingPendingCache?.scope!==scope)sortingPendingCache=null;
+  if(view==='pending'&&useCached&&sortingPendingCache){
+    ++S.imageSearchSeq;sortingLoadedView=view;sortingUndoStack=[];sortingSnapshot=sortingPendingCache.items;sortingUnranked=sortingPendingCache.unranked;S.imageSearchSpec={mode:'sorting'};S.imageSelected.clear();S.imageOffset=0;
+    // Clear the old queue's tiles even if ids overlap after a reclassification.
+    gridRenderedSorting=false;showSortingSnapshot();$('imgGrid').classList.remove('searching');updateSortingControls();return;
+  }
+  if(view==='pending')sortingPendingCache=null;
+  sortingLoadedView=view;
+  const seq=++S.imageSearchSeq;sortingSnapshot=[];sortingUndoStack=[];S.imageSearchSpec={mode:'sorting'};S.imageResultsAll=[];S.imageSelected.clear();S.imageOffset=0;
+  $('imgGrid').classList.add('searching');renderImageResults();$('imgResultCount').textContent='Ranking images…';updateSortingControls();
+  try{
+    const folder_ids=S.imageFolderIds;
+    const model=$('imgModelSel').value, model_keys=model==='both'?Object.keys(S.state.models||{}).filter(k=>S.state.models[k].enabled):[model||S.state.default_model];
+    const result=await imageApi(view==='pending'?'/api/images/sorting/rank':'/api/images/sorting/review',{folder_ids,model_keys,profile:sortingProfile(),decision:view});
+    if(seq!==S.imageSearchSeq||!sortingActive)return;
+    sortingSnapshot=result.items;sortingStats=result.stats;sortingUnranked=result.unranked||0;if(view==='pending')sortingPendingCache={scope,items:sortingSnapshot,original:sortingSnapshot.slice(),unranked:sortingUnranked};showSortingSnapshot();
+  }catch(e){if(seq===S.imageSearchSeq){showSortingSnapshot();fail(e);}}
+  finally{if(seq===S.imageSearchSeq){$('imgGrid').classList.remove('searching');updateDuplicateActions();updateSortingControls();}}
+}
+function updateSortingControls(){if(!sortingActive)return;const busy=sortingBusy||imageDeletionBusy||$('imgGrid').classList.contains('searching'),view=$('sortingView').value,selected=S.imageSelected.size>0;for(const id of ['sortingView','sortingRank','sortingLimit','sortingReset','sortingExport','sortingImport','imgModeImages','imgModeDuplicates','imgModeSorting'])$(id).disabled=busy; $('sortingKeep').disabled=busy||!selected||view==='keep';$('sortingReject').disabled=busy||!selected||view==='reject';$('sortingPending').disabled=busy||!selected||view==='pending';$('sortingRecycle').disabled=busy||!selected||view!=='reject';$('sortingUndo').disabled=busy||!sortingUndoStack.length;}
+function updatePendingCache(hashes,decision){
+  if(sortingLoadedView==='pending'||!sortingPendingCache||sortingPendingCache.scope!==sortingScopeKey())return;
+  sortingPendingCache.items=sortingPendingCache.items.filter(it=>!hashes.has(it.sha256));
+  if(decision==='pending'){
+    const restored=sortingPendingCache.original.filter(it=>hashes.has(it.sha256));
+    const ids=new Set(sortingPendingCache.items.map(it=>it.id));sortingPendingCache.items.push(...restored.filter(it=>!ids.has(it.id)));
+    sortingPendingCache.items.sort((a,b)=>a.sorting_score-b.sorting_score||a.id-b.id);
+    if(new Set(restored.map(it=>it.sha256)).size<hashes.size)toast('Returned to pending. Refresh ranking to include newly pending images.');
+  }
+}
+function sortingAvailable(){return sortingActive&&!sortingBusy&&!imageDeletionBusy&&!duplicateBusy&&!$('imgGrid').classList.contains('searching');}
+async function sortingDecide(ids,decision){
+  if(!sortingAvailable()||!ids.length||decision===$('sortingView').value)return;
+  const selectedIds=new Set(ids);const chosen=sortingSnapshot.filter(x=>selectedIds.has(x.id));if(!chosen.length)return;
+  const index=Math.max(0,S.imageResultsAll.findIndex(x=>x.id===chosen[0].id));
+  sortingBusy=true;duplicateBusy=true;updateSortingControls();let done=[];
+  try{
+    for(let i=0;i<chosen.length;i+=500){
+      const batch=chosen.slice(i,i+500),result=await imageApi('/api/images/sorting/decide',{entries:batch.map(({id,sha256})=>({id,sha256})),decision});
+      sortingStats=result.stats;
+      const hashes=new Set(batch.map(x=>x.sha256));
+      const affected=[],remaining=[];for(let position=0;position<sortingSnapshot.length;position++){const item=sortingSnapshot[position];if(hashes.has(item.sha256))affected.push({item,position});else remaining.push(item);}
+      done.push({batch,previous:result.previous,affected});sortingSnapshot=remaining;updatePendingCache(hashes,decision);
+    }
+  }catch(e){fail(e);}finally{
+    if(done.length)sortingUndoStack.push(done);S.imageSelected.clear();showSortingSnapshot();sortingBusy=false;duplicateBusy=false;updateDuplicateActions();updateSortingControls();
+    const nextIndex=Math.min(index,S.imageResultsAll.length-1),next=S.imageResultsAll[nextIndex];if(next){S.imageSelected.add(next.id);S.imageAnchor=next.id;if(nextIndex<S.imageOffset||nextIndex>=S.imageOffset+imagePageSize())changeImagePage(Math.floor(nextIndex/imagePageSize())*imagePageSize());updateImageSelection();document.querySelector(`[data-image-id="${next.id}"]`)?.focus({preventScroll:true});}
+  }
+  return done.length>0;
+}
+async function undoSorting(){
+  if(!sortingAvailable()||!sortingUndoStack.length)return;
+  sortingBusy=true;duplicateBusy=true;updateSortingControls();const record=sortingUndoStack.pop();
+  try{for(const entry of [...record].reverse()){
+    const groups=new Map();for(const item of entry.batch){const d=entry.previous[item.sha256];if(!groups.has(d))groups.set(d,[]);groups.get(d).push({id:item.id,sha256:item.sha256});}
+    for(const [decision,entries] of groups){const res=await imageApi('/api/images/sorting/decide',{decision,entries});sortingStats=res.stats;updatePendingCache(new Set(entries.map(it=>it.sha256)),decision);}
+    for(const {item,position} of entry.affected)if(!sortingSnapshot.some(x=>x.id===item.id))sortingSnapshot.splice(position,0,item);
+  }S.imageSelected.clear();showSortingSnapshot();}catch(e){fail(e);toast('Undo may be incomplete. Refresh ranking to reconcile saved decisions.','error');}finally{sortingBusy=false;duplicateBusy=false;updateDuplicateActions();updateSortingControls();}
+}
+async function recycleSorting(){
+  if(!sortingAvailable()||$('sortingView').value!=='reject')return toast('Open the Rejected queue and select images to recycle.');
+  const chosen=sortingSnapshot.filter(x=>S.imageSelected.has(x.id));if(!chosen.length)return;
+  sortingBusy=true;duplicateBusy=true;imageDeletionBusy=true;updateSortingControls();let moved=[];
+  try{if(!await confirmBox('Recycle rejected images?',`Move ${chosen.length} selected rejected image(s) to the Windows Recycle Bin? Learned examples will be retained.`, 'Move to Recycle Bin',true))return;
+    for(let i=0;i<chosen.length;i+=500){const batch=chosen.slice(i,i+500);const result=await imageApi('/api/images/delete',{ids:batch.map(x=>x.id),sorting_rejected:true,expected_hashes:Object.fromEntries(batch.map(x=>[x.id,x.sha256]))});moved.push(...result.moved_to_recycle_bin);}
+    toast(`${fmtNum(moved.length)} recycled; ${fmtNum(chosen.length-moved.length)} not moved.`);
+  }catch(e){fail(e);}finally{const removed=new Set(moved);sortingSnapshot=sortingSnapshot.filter(x=>!removed.has(x.id));S.imageSelected.clear();sortingUndoStack=[];showSortingSnapshot();sortingBusy=false;duplicateBusy=false;imageDeletionBusy=false;updateDuplicateActions();updateSortingControls();await refreshImageFolders();await refreshImageState();}
+}
+$('sortingRank').onclick=()=>{if(sortingAvailable()){$('sortingView').value='pending';loadSorting();}};$('sortingView').onchange=()=>{if(sortingActive&&!sortingBusy&&!imageDeletionBusy)loadSorting(true);};$('sortingLimit').onchange=()=>{if(sortingAvailable()){try{localStorage.setItem('imgtidy.sortingLimit',$('sortingLimit').value);}catch{}S.imageOffset=0;showSortingSnapshot();}};
+$('sortingPending').onclick=()=>sortingDecide([...S.imageSelected],'pending');$('sortingKeep').onclick=()=>sortingDecide([...S.imageSelected],'keep');$('sortingReject').onclick=()=>sortingDecide([...S.imageSelected],'reject');$('sortingUndo').onclick=undoSorting;$('sortingRecycle').onclick=recycleSorting;
+$('sortingExport').onclick=async()=>{if(!sortingAvailable())return;sortingBusy=true;duplicateBusy=true;updateSortingControls();try{const paths=await window.imgtidy.pickFolder({title:'Choose a folder for the learning backup',multi:false});if(paths?.length){const result=await imageApi('/api/images/sorting/export',{directory:paths[0]});toast('Learning backup saved: '+result.path,'ok',8000);}}catch(e){fail(e);}finally{sortingBusy=false;duplicateBusy=false;updateDuplicateActions();updateSortingControls();}};
+$('sortingImport').onclick=()=>{if(sortingAvailable())$('sortingImportFile').click();};
+$('sortingImportFile').onchange=async e=>{const file=e.target.files[0];e.target.value='';if(!file||!sortingAvailable())return;const path=window.imgtidy.pathForFile(file);if(!path)return;sortingBusy=true;duplicateBusy=true;updateSortingControls();let restored=false;try{if(await confirmBox('Restore learning backup?', 'Replace all current Sorting decisions and learned examples with this backup? Original files are unaffected. Export your current learning first if you want to keep it.','Restore backup',true)){await imageApi('/api/images/sorting/import',{path});restored=true;sortingPendingCache=null;sortingSnapshot=[];sortingUndoStack=[];sortingStats={};showSortingSnapshot();toast('Learning backup restored. Refresh ranking to apply.','ok');}}catch(e){fail(e);}finally{sortingBusy=false;duplicateBusy=false;updateDuplicateActions();updateSortingControls();}if(restored){$('sortingView').value='pending';await loadSorting();}};
+$('sortingReset').onclick=async()=>{if(!sortingAvailable())return;sortingBusy=true;duplicateBusy=true;updateSortingControls();try{if(await confirmBox('Reset sorting decisions and examples?','Forget all Keep and Reject decisions and learned examples, including deleted images? No original files will be deleted.','Reset learning',true)){await imageApi('/api/images/sorting/reset',{});sortingSnapshot=[];sortingUndoStack=[];sortingPendingCache=null;sortingStats={};showSortingSnapshot();}}catch(e){fail(e);}finally{sortingBusy=false;duplicateBusy=false;updateDuplicateActions();updateSortingControls();}};
+document.addEventListener('keydown',e=>{
+  if(!sortingActive||!S.imageMode||!sortingAvailable()||!$('dialog').classList.contains('hidden')||e.repeat||['INPUT','TEXTAREA','SELECT','BUTTON'].includes(e.target.tagName)||e.target.closest?.('#imageCompare'))return;
+  const key=e.key.toLowerCase(),ids=[...S.imageSelected];
+  if(!$('imageViewer').classList.contains('hidden')){
+    const id=Number($('imageViewerImg').dataset.imageId);
+    if(['j','k'].includes(key)&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&sortingSnapshot.some(it=>it.id===id)){
+      e.preventDefault();e.stopImmediatePropagation();const decision=key==='k'?'keep':'reject';if(decision===$('sortingView').value)return;
+      $('imageViewerClose').click();sortingDecide([id],decision).then(ok=>{if(ok&&sortingActive&&S.imageSelected.size===1)viewFullImage([...S.imageSelected][0]);});
+    }
+    return;
+  }
+  if((e.ctrlKey||e.metaKey)&&key==='z'){e.preventDefault();e.stopImmediatePropagation();undoSorting();return;}
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  if(['j','k'].includes(key)&&ids.length){e.preventDefault();e.stopImmediatePropagation();sortingDecide(ids,key==='k'?'keep':'reject');}
+  else if(key===' '&&ids.length===1){e.preventDefault();e.stopImmediatePropagation();viewFullImage(ids[0]);}
+  else if(['arrowleft','arrowright'].includes(key)){e.preventDefault();e.stopImmediatePropagation();const index=S.imageResultsAll.findIndex(x=>x.id===ids[0]);const it=S.imageResultsAll[Math.max(0,Math.min(S.imageResultsAll.length-1,index+(key==='arrowright'?1:-1)))];if(it){S.imageSelected=new Set([it.id]);S.imageAnchor=it.id;changeImagePage(Math.floor(S.imageResultsAll.indexOf(it)/imagePageSize())*imagePageSize());document.querySelector(`[data-image-id="${it.id}"]`)?.focus();}}
+},true);

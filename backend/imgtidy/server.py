@@ -354,7 +354,7 @@ class ImageIndexJob(threading.Thread):
                 process = None
 
             folders = conn.execute(
-                "SELECT id,name,path FROM image_folders ORDER BY name COLLATE NOCASE"
+                "SELECT id,name,path FROM image_folders WHERE removed=0 ORDER BY name COLLATE NOCASE"
             ).fetchall()
             if self.folder_ids:
                 allowed = set(self.folder_ids)
@@ -669,7 +669,7 @@ def serialized_image_mutation(fn):
 
 def require_idle_image_jobs():
     if (image_job and image_job.is_alive()) or (image_ai_job and image_ai_job.is_alive()):
-        raise ConfigError("Stop image indexing before deleting or cleaning up images.")
+        raise ConfigError("Stop image indexing before removing folders, deleting or cleaning up images.")
 
 def safe_cached_preview(conn, root, image_id, stored):
     if not stored: return None
@@ -1272,7 +1272,7 @@ def diagnostics(whisper: bool = False):
     conn = image_library.connect_image_db(root / "images.db")
     try:
         info["images"] = conn.execute("SELECT COUNT(*) FROM images WHERE present=1").fetchone()[0]
-        info["folders"] = conn.execute("SELECT COUNT(*) FROM image_folders").fetchone()[0]
+        info["folders"] = conn.execute("SELECT COUNT(*) FROM image_folders WHERE removed=0").fetchone()[0]
         info["indexed_images"] = conn.execute("SELECT COUNT(*) FROM images WHERE present=1 AND indexed_at IS NOT NULL").fetchone()[0]
         info["stages"] = [list(r) for r in conn.execute("SELECT model_key, COUNT(*) FROM image_embeddings e JOIN images i ON i.id=e.image_id WHERE i.present=1 GROUP BY model_key")]
         info["failed_samples"] = [dict(r) for r in conn.execute("SELECT f.stage,f.error,i.filename FROM image_failures f JOIN images i ON i.id=f.image_id WHERE i.present=1 LIMIT 15")]
@@ -1433,7 +1433,7 @@ def images_state():
     root = image_library_root()
     conn = image_library.connect_image_db(root / "images.db")
     try:
-        folders = conn.execute("SELECT COUNT(*) FROM image_folders").fetchone()[0]
+        folders = conn.execute("SELECT COUNT(*) FROM image_folders WHERE removed=0").fetchone()[0]
         total = conn.execute("SELECT COUNT(*) FROM images WHERE present=1").fetchone()[0]
         indexed = conn.execute("SELECT COUNT(*) FROM images WHERE present=1 AND thumbnail IS NOT NULL").fetchone()[0]
         return {"database": str(root / "images.db"), "folders": folders,
@@ -1448,7 +1448,7 @@ def images_folders():
     root = image_library_root()
     conn = image_library.connect_image_db(root / "images.db")
     try:
-        rows = conn.execute("SELECT f.*, COUNT(i.id) AS images, SUM(CASE WHEN i.thumbnail IS NOT NULL THEN 1 ELSE 0 END) AS indexed, (SELECT COUNT(DISTINCT x.image_id) FROM image_failures x JOIN images fi ON fi.id=x.image_id WHERE fi.folder_id=f.id AND fi.present=1) AS failed FROM image_folders f LEFT JOIN images i ON i.folder_id=f.id AND i.present=1 GROUP BY f.id ORDER BY f.name COLLATE NOCASE").fetchall()
+        rows = conn.execute("SELECT f.*, COUNT(i.id) AS images, SUM(CASE WHEN i.thumbnail IS NOT NULL THEN 1 ELSE 0 END) AS indexed, (SELECT COUNT(DISTINCT x.image_id) FROM image_failures x JOIN images fi ON fi.id=x.image_id WHERE fi.folder_id=f.id AND fi.present=1) AS failed FROM image_folders f LEFT JOIN images i ON i.folder_id=f.id AND i.present=1 WHERE f.removed=0 GROUP BY f.id ORDER BY f.name COLLATE NOCASE").fetchall()
         result = []
         for row in rows:
             item = dict(row)
@@ -1464,6 +1464,7 @@ def images_folders():
 
 
 @app.post("/api/images/folders/add")
+@serialized_image_mutation
 def images_folders_add(p: dict = Body(...)):
     paths = list(p.get("paths") or ([p["path"]] if p.get("path") else []))
     root = image_library_root()
@@ -1486,13 +1487,33 @@ def images_folders_add(p: dict = Body(...)):
         for value in paths:
             try:
                 path = Path(value).resolve()
-                if path.is_relative_to(root.resolve()) or conn.execute("SELECT 1 FROM image_folders WHERE path=?", (str(path),)).fetchone():
+                if path.is_relative_to(root.resolve()) or conn.execute("SELECT 1 FROM image_folders WHERE path=? AND removed=0", (str(path),)).fetchone():
                     skipped += 1
                     continue
                 added.append(image_library.add_image_folder(conn, path))
             except (NotADirectoryError, OSError):
                 skipped += 1
         return {"added": added, "skipped": skipped, "folders": images_folders()}
+    finally:
+        conn.close()
+
+
+@app.post("/api/images/folders/remove")
+@serialized_image_mutation
+def images_folders_remove(p: dict = Body(...)):
+    """Untrack a folder without touching any files; defer cleanup to Settings."""
+    require_idle_image_jobs()
+    fid = p.get("folder_id")
+    if type(fid) is not int or fid <= 0:
+        raise ConfigError("Choose a valid image folder.")
+    conn = image_library.connect_image_db(image_library_root() / "images.db")
+    try:
+        with conn:
+            cur = conn.execute("UPDATE image_folders SET removed=1 WHERE id=? AND removed=0", (fid,))
+            if not cur.rowcount:
+                raise ConfigError("Folder is not in the library.")
+            count = conn.execute("UPDATE images SET present=0 WHERE folder_id=? AND present=1", (fid,)).rowcount
+        return {"folder_id": fid, "hidden_images": count}
     finally:
         conn.close()
 
@@ -1505,7 +1526,7 @@ def images_folders_scan(p: dict = Body(default={})):
     root = image_library_root()
     conn = image_library.connect_image_db(root / "images.db")
     try:
-        ids = p.get("folder_ids") or [r[0] for r in conn.execute("SELECT id FROM image_folders")]
+        ids = p.get("folder_ids") or [r[0] for r in conn.execute("SELECT id FROM image_folders WHERE removed=0")]
         results = []
         for fid in ids:
             result = image_library.scan_image_folder(conn, int(fid))
@@ -1871,7 +1892,7 @@ def images_ai_similar(image_id: int, limit: int = 100, model_key: str | None = N
     embedder = B.models.embedder(model_key)
     root = image_library_root(); conn = image_library.connect_image_db(root / "images.db")
     try:
-        source = conn.execute("SELECT vector,dim FROM image_embeddings WHERE image_id=? AND model_key=? AND fingerprint=?", (image_id,model_key,embedder.fingerprint)).fetchone()
+        source = conn.execute("SELECT e.vector,e.dim FROM image_embeddings e JOIN images i ON i.id=e.image_id WHERE i.present=1 AND e.image_id=? AND e.model_key=? AND e.fingerprint=?", (image_id,model_key,embedder.fingerprint)).fetchone()
         if not source: raise HTTPException(404, "This image has no current AI embedding. Build the AI index first.")
         qv=np.frombuffer(source["vector"],dtype=np.float16).astype(np.float32)
         scope, scope_args = image_folder_clause(None, folder_ids)
@@ -1901,6 +1922,11 @@ def images_delete(p: dict = Body(...)):
         marks = ",".join("?" for _ in ids)
         rows = conn.execute("SELECT i.id,i.filename,i.thumbnail,i.size,i.mtime,i.sha256,f.path AS folder_path FROM images i JOIN image_folders f ON f.id=i.folder_id WHERE i.id IN (" + marks + ") AND i.present=1", ids).fetchall()
         for row in rows:
+            if p.get('sorting_rejected'):
+                expected=(p.get('expected_hashes') or {}).get(str(row['id']))
+                decision=conn.execute('SELECT decision FROM sorting_decisions WHERE sha256=?',(row['sha256'],)).fetchone()
+                if not expected or expected!=row['sha256'] or not decision or decision[0]!='reject':
+                    failures.append({'id':row['id'],'error':'Image is no longer a confirmed sorting rejection.'});continue
             folder = Path(row["folder_path"]).resolve()
             original = folder / row["filename"]
             path = original.resolve()
@@ -2009,6 +2035,94 @@ def main():
     print(f"IMGTIDY_READY {port}", flush=True)
     server.run(sockets=[sock])
 
+
+
+@app.post('/api/images/sorting/rank')
+def images_sorting_rank(p: dict = Body(...)):
+    from . import sorting
+    import numpy as np
+    require_idle_image_jobs()
+    profile=p.get('profile') or {}
+    scope,args=image_folder_clause(folder_ids=p.get('folder_ids'))
+    conn=image_library.connect_image_db(image_library_root()/'images.db')
+    try:
+        keys=p.get('model_keys') or [B.settings.get('default_model','openclip')]
+        queries=[]
+        pairs=sorting.prompt_pairs(profile)
+        with B.models.lock:
+            for key in dict.fromkeys(keys):
+                if key not in B.settings['models'] or not B.settings['models'][key].get('enabled'): continue
+                emb=B.models.embedder(key)
+                vectors=np.asarray(emb.encode_queries([text for pair,_ in pairs for text in pair]),np.float32)
+                prior=sum(w*(vectors[2*i]-vectors[2*i+1]) for i,(_,w) in enumerate(pairs))
+                queries.append((key,emb.fingerprint,prior))
+        if not queries: raise ConfigError('Enable an AI model and index your images first.')
+        conn.execute('BEGIN')
+        ranked=sorting.rank(conn,queries,scope,args,profile.get('learning',True))
+        pending=conn.execute("SELECT COUNT(*) FROM images i JOIN image_folders f ON f.id=i.folder_id LEFT JOIN sorting_decisions d ON d.sha256=i.sha256 WHERE i.present=1 AND f.removed=0 AND d.decision IS NULL"+scope,args).fetchone()[0]
+        return {'items':sorting.items(conn,ranked),'unranked':max(0,pending-len(ranked)),'stats':sorting.stats(conn)}
+    finally: conn.close()
+
+
+@app.post('/api/images/sorting/review')
+def images_sorting_review(p: dict = Body(...)):
+    from . import sorting
+    scope,args=image_folder_clause(folder_ids=p.get('folder_ids'))
+    decision=p.get('decision','reject')
+    if decision not in ('keep','reject'): raise HTTPException(400,'Invalid review type.')
+    conn=image_library.connect_image_db(image_library_root()/'images.db')
+    try:
+        ranked=[(r[0],0.) for r in conn.execute("SELECT i.id FROM images i JOIN image_folders f ON f.id=i.folder_id JOIN sorting_decisions d ON d.sha256=i.sha256 WHERE i.present=1 AND f.removed=0 AND d.decision=?"+scope+" ORDER BY i.id",[decision,*args])]
+        return {'items':sorting.items(conn,ranked),'stats':sorting.stats(conn)}
+    finally: conn.close()
+
+
+@app.post('/api/images/sorting/decide')
+@serialized_image_mutation
+def images_sorting_decide(p: dict = Body(...)):
+    from . import sorting
+    require_idle_image_jobs()
+    conn=image_library.connect_image_db(image_library_root()/'images.db')
+    try:
+        previous=sorting.decide(conn,p.get('entries'),p.get('decision'))
+        return {'previous':previous,'stats':sorting.stats(conn)}
+    except (ValueError,TypeError,KeyError) as exc: raise HTTPException(400,str(exc)) from exc
+    finally: conn.close()
+
+
+@app.post('/api/images/sorting/export')
+@serialized_image_mutation
+def images_sorting_export(p: dict = Body(...)):
+    from . import sorting
+    conn=image_library.connect_image_db(image_library_root()/'images.db')
+    try:
+        return {'path':str(sorting.export_learning(conn,p['directory']))}
+    except (ValueError,TypeError,KeyError,OSError) as exc:raise HTTPException(400,str(exc)) from exc
+    finally:conn.close()
+
+
+@app.post('/api/images/sorting/import')
+@serialized_image_mutation
+def images_sorting_import(p: dict = Body(...)):
+    from . import sorting
+    import sqlite3
+    require_idle_image_jobs()
+    conn=image_library.connect_image_db(image_library_root()/'images.db')
+    try:
+        return {'stats':sorting.import_learning(conn,p['path'])}
+    except (ValueError,TypeError,KeyError,OSError,sqlite3.Error) as exc:raise HTTPException(400,str(exc)) from exc
+    finally:conn.close()
+
+
+@app.post('/api/images/sorting/reset')
+@serialized_image_mutation
+def images_sorting_reset():
+    require_idle_image_jobs()
+    conn=image_library.connect_image_db(image_library_root()/'images.db')
+    try:
+        conn.execute('DELETE FROM sorting_examples'); conn.execute('DELETE FROM sorting_decisions');conn.commit()
+        return {'ok':True}
+    finally: conn.close()
 
 
 @app.post('/api/images/duplicates')

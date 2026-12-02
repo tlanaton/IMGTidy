@@ -1,11 +1,20 @@
 # Changelog
 
+## 0.5.0 — Sorting preview
+
+- Add Sorting as the third library mode with least-suitable-first ranking, configurable subject/clothing/face preferences, adjustable review limits, green Keep and red Reject actions, J/K keyboard review, and bulk decisions.
+- Reuse existing OpenCLIP and SigLIP 2 embeddings, retain content-addressed FP16 feedback examples after original files are recycled or removed from the index, and blend both classes of learned examples into future rankings.
+- Keep review order stable after feedback; apply updated learning on explicit Refresh ranking. Recycle only explicitly selected, confirmed rejects through the existing guarded Recycle Bin API.
+- Add local backup, restore and reset of learning data, and new rounded black IMGTidy artwork across application and installer assets.
+- Add backward-compatible SQLite tables; no dependency or model changes. Dedicated person detection, calibration on real images, Windows acceptance and large-library benchmarks remain pending.
+
 ## 0.4.9 — Beta maintenance update
 
 - Sort sidebar folders by displayed name, case-insensitively with natural numeric order.
 - Remember the last selected image folder across restarts for both Add folder actions.
 - Save duplicate exclusions without rerunning detection; update affected groups in the current results and retain the current page when possible.
-- No AI model, database schema or dependency changes.
+- Remove a folder from the sidebar without deleting originals; defer thumbnail and AI-data cleanup to Forget deleted images. Re-adding before cleanup retains cached data for unchanged files after scanning.
+- Add a backward-compatible folder-removal database column. No AI model or dependency changes.
 
 ## 0.4.8 — M41 distribution candidate
 
