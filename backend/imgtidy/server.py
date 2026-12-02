@@ -339,6 +339,7 @@ class ImageIndexJob(threading.Thread):
     def run(self):
         import numpy as np
         from PIL import Image, ImageOps
+        from . import person_detection as pd
         db_root = image_library_root()
         conn = image_library.connect_image_db(db_root / "images.db")
         process = None
@@ -370,6 +371,7 @@ class ImageIndexJob(threading.Thread):
             online = []
             total = 0
             discovered = 0
+            total_steps = 0
             fingerprints = {key: model_fingerprint(key, cfg) for key, cfg in models}
             for number, folder in enumerate(folders, 1):
                 if not self.checkpoint():
@@ -387,20 +389,28 @@ class ImageIndexJob(threading.Thread):
                 for key, fingerprint in fingerprints.items():
                     conditions.append("NOT EXISTS (SELECT 1 FROM image_embeddings e WHERE e.image_id=i.id AND e.model_key=? AND e.fingerprint=?)")
                     args.extend((key, fingerprint))
-                sql = "SELECT i.id,i.filename FROM images i WHERE i.present=1 AND i.folder_id=? AND (" + " OR ".join(conditions) + ") ORDER BY i.id"
+                core = " OR ".join(conditions)
+                # Separate detection-only work from existing thumbnail/embedding work.
+                missing_person = "NOT EXISTS (SELECT 1 FROM person_measurements p WHERE p.image_id=i.id AND p.sha256=i.sha256 AND p.model=?)"
+                sql = f"SELECT i.id,i.filename,({core}) AS core_needed,({missing_person}) AS person_needed FROM images i WHERE i.present=1 AND i.folder_id=? AND (({core}) OR ({missing_person})) ORDER BY i.id"
+                model_args = args[1:]
+                query_args = [*model_args,pd.MODEL,folder["id"],*model_args,pd.MODEL]
                 if self.max_images is not None:
                     sql += " LIMIT ?"
-                    args.append(self.max_images)
-                rows = conn.execute(sql, args).fetchall()
-                if rows:
-                    online.append((number, folder, rows))
-                    total += len(rows)
+                    query_args.append(self.max_images)
+                work = conn.execute(sql, query_args).fetchall()
+                if work:
+                    rows = [r for r in work if r["core_needed"]]
+                    people = [r for r in work if r["person_needed"] or r["core_needed"]]
+                    online.append((number, folder, rows, people, len(work)))
+                    total += len(work)
+                    total_steps += len(rows)*(1+len(models))+len(people)
             with self.lock:
-                self.status.update(total=total * (1 + len(models)), image_total=total,
+                self.status.update(total=total_steps, image_total=total,
                                    discovered=discovered, folder_n=0,
                                    skipped_folders=len(folders)-len(online))
             completed_images = 0
-            for folder_n, folder, rows in online:
+            for folder_n, folder, rows, people, work_count in online:
                 if not self.checkpoint():
                     break
                 folder_id = int(folder["id"])
@@ -432,7 +442,7 @@ class ImageIndexJob(threading.Thread):
                         with self.lock:
                             self.status["done"] += 1
                             self.status["stage_done"] += 1
-                            if not models: self.status["image_done"] += 1
+
                     if not indexed or indexed["indexed_at"] is None or indexed["dominant_rgb"] is None:
                         self.stop_event.wait(self.delay)
 
@@ -440,7 +450,7 @@ class ImageIndexJob(threading.Thread):
                     break
 
                 # Then complete each enabled AI model for this folder before moving on.
-                for model_key, cfg in models:
+                for model_key, cfg in (models if rows else []):
                     if not self.checkpoint():
                         break
                     with self.lock:
@@ -463,7 +473,7 @@ class ImageIndexJob(threading.Thread):
                             with self.lock:
                                 self.status["done"] += n
                                 self.status["stage_done"] += n
-                                if model_key == models[-1][0]: self.status["image_done"] += n
+
                         def failure(image_id, name, exc):
                             image_library.record_image_failure(conn, image_id, f"ai:{model_key}", f"{type(exc).__name__}: {exc}")
                             with self.lock:
@@ -538,7 +548,11 @@ class ImageIndexJob(threading.Thread):
 
                 if not self.checkpoint():
                     break
-                completed_images += len(rows)
+                if people:
+                    self.analyse_people(conn, db_root, people)
+                if not self.checkpoint():
+                    break
+                completed_images += work_count
                 with self.lock:
                     self.status["image_done"] = completed_images
             # Opt-in maintenance only after a successful full indexing run.
@@ -570,6 +584,62 @@ class ImageIndexJob(threading.Thread):
                 self.status.update(running=False, paused=False, pause_reason="", finished=time.time(), current="", step="Stopped" if self.stop_event.is_set() else "Complete")
                 if not self.stop_event.is_set() and not self.status.get("error"):
                     self.status["folder_n"] = self.status["folder_total"]
+
+
+    def analyse_people(self, conn, root, rows):
+        from . import person_detection as pd
+        from PIL import Image, ImageOps
+        batch_size = {"background": 8, "balanced": 32, "maximum": 64}[self.profile]
+        with self.lock:
+            self.status.update(step="Analysing people", stage_done=0, stage_total=len(rows), stage_started=time.monotonic())
+        def failed(row, exc):
+            image_library.record_image_failure(conn, row["id"], "person", str(exc))
+            with self.lock: self.status["errors"] += 1
+        for start in range(0, len(rows), batch_size):
+            if not self.checkpoint(): break
+            chunk = rows[start:start+batch_size]
+            valid, images = [], []
+            try:
+                for item in chunk:
+                    row = conn.execute("SELECT i.*,f.path AS folder_path FROM images i JOIN image_folders f ON f.id=i.folder_id WHERE i.id=? AND i.present=1 AND f.removed=0", (item["id"],)).fetchone()
+                    if not row or not row["sha256"] or not row["thumbnail"]: continue
+                    if conn.execute("SELECT 1 FROM person_measurements WHERE image_id=? AND sha256=? AND model=?", (row["id"],row["sha256"],pd.MODEL)).fetchone(): continue
+                    try:
+                        path = safe_cached_preview(conn, root, row["id"], row["thumbnail"])
+                        if path is None: raise ValueError("Invalid preview path")
+                        # Trimmed or unreadable cache: use a transient resized original, never write it.
+                        try:
+                            with Image.open(path) as im: preview = im.convert("RGB")
+                        except (OSError, ValueError):
+                            folder = Path(row["folder_path"]).resolve()
+                            source = (folder / row["filename"]).resolve()
+                            if folder not in source.parents: raise ValueError("Original outside folder")
+                            stat = source.stat()
+                            if stat.st_size != row["size"] or abs(stat.st_mtime-row["mtime"]) >= 1: raise ValueError("Original changed; re-index")
+                            with image_library.open_image(source) as im:
+                                preview = ImageOps.exif_transpose(im).convert("RGB")
+                                preview.thumbnail((self.thumbnail_size,self.thumbnail_size))
+                        valid.append(row); images.append(preview)
+                    except Exception as exc: failed(row, exc)
+                if images:
+                    with B.models.lock:
+                        values, device = pd.detect(images)
+                    if len(values) != len(valid): raise ValueError("Unexpected person detection output count")
+                    conn.executemany("INSERT OR REPLACE INTO person_measurements VALUES(?,?,?,?,?)", [(r["id"],r["sha256"],pd.MODEL,*v) for r,v in zip(valid,values)])
+                    conn.executemany("DELETE FROM image_failures WHERE image_id=? AND stage='person'", [(r["id"],) for r in valid])
+                    conn.commit()
+            except Exception as exc:
+                # Stop the job on detector failure instead of retrying a failed download for every batch.
+                conn.rollback()
+                for row in valid: failed(row, exc)
+                raise RuntimeError(f"Person detection unavailable: {exc}") from exc
+            finally:
+                for im in images: im.close()
+            with self.lock:
+                self.status["done"] += len(chunk)
+                self.status["stage_done"] += len(chunk)
+                self.status["image_done"] += len(chunk)
+            self.stop_event.wait(self.delay)
 
 
 class ImageEmbeddingJob(threading.Thread):
@@ -1542,8 +1612,7 @@ def images_folders_scan(p: dict = Body(default={})):
 @serialized_image_mutation
 def images_index_start(p: dict = Body(default={} )):
     global image_job
-    if image_job and image_job.is_alive():
-        raise ConfigError("Image indexing is already running.")
+    require_idle_image_jobs()
     image_job = ImageIndexJob(p.get("folder_ids"), p.get("max_images"), p.get("profile", "background"), p.get("pause_editors", False), p.get("batch_size"), p.get("low_priority"), p.get("thumbnail_size", 400), p.get("thumbnail_quality", 78), p.get("cache_limit_bytes"))
     image_job.start()
     return {"started": True}
@@ -2037,6 +2106,51 @@ def main():
 
 
 
+@app.post('/api/images/sorting/person-batch')
+@serialized_image_mutation
+def images_sorting_person_batch(p: dict = Body(...)):
+    from . import person_detection as pd
+    from PIL import Image
+    if (image_job and image_job.is_alive()) or (image_ai_job and image_ai_job.is_alive()):
+        raise ConfigError("Stop image indexing before analysing people.")
+    root=image_library_root()
+    scope,args=image_folder_clause(folder_ids=p.get('folder_ids'))
+    cursor=max(0,int(p.get('cursor',0)))
+    if p.get('pause_editors'):
+        import psutil
+        names={'resolve.exe','adobe premiere pro.exe','afterfx.exe','resolve','adobe premiere pro','afterfx'}
+        if any((proc.info.get('name') or '').lower() in names for proc in psutil.process_iter(['name'])):
+            return {'paused':True,'cursor':cursor}
+    batch={'background':8,'balanced':32,'maximum':64}.get(p.get('profile'),8)
+    conn=image_library.connect_image_db(root/'images.db')
+    try:
+        base=""" FROM images i JOIN image_folders f ON f.id=i.folder_id
+            LEFT JOIN sorting_decisions d ON d.sha256=i.sha256
+            LEFT JOIN person_measurements m ON m.image_id=i.id AND m.sha256=i.sha256 AND m.model=?
+            WHERE i.present=1 AND f.removed=0 AND i.sha256 IS NOT NULL AND i.thumbnail IS NOT NULL
+            AND d.decision IS NULL AND m.image_id IS NULL"""+scope
+        total=conn.execute('SELECT COUNT(*)'+base,[pd.MODEL,*args]).fetchone()[0] if cursor==0 else None
+        rows=conn.execute('SELECT i.id,i.sha256,i.thumbnail'+base+' AND i.id>? ORDER BY i.id LIMIT ?',[pd.MODEL,*args,cursor,batch]).fetchall()
+        if not rows:return {'done':True,'processed':0,'failed':0,'cursor':cursor,'remaining':conn.execute('SELECT COUNT(*)'+base,[pd.MODEL,*args]).fetchone()[0]}
+        valid=[]; images=[]
+        for row in rows:
+            try:
+                path=safe_cached_preview(conn,root,row['id'],row['thumbnail'])
+                if path is None:continue
+                with Image.open(path) as im:images.append(im.convert('RGB'))
+                valid.append(row)
+            except (OSError,ValueError):continue
+        device=None
+        if images:
+            with B.models.lock:
+                values,device=pd.detect(images)
+            if len(values)!=len(valid):raise RuntimeError('Unexpected person detection output count')
+            conn.executemany('INSERT OR REPLACE INTO person_measurements VALUES(?,?,?,?,?)',[(r['id'],r['sha256'],pd.MODEL,*v) for r,v in zip(valid,values)])
+            conn.commit()
+        return {'done':False,'processed':len(valid),'failed':len(rows)-len(valid),'cursor':rows[-1]['id'],'device':device,'total':total}
+    finally:conn.close()
+
+
 @app.post('/api/images/sorting/rank')
 def images_sorting_rank(p: dict = Body(...)):
     from . import sorting
@@ -2058,9 +2172,10 @@ def images_sorting_rank(p: dict = Body(...)):
                 queries.append((key,emb.fingerprint,prior))
         if not queries: raise ConfigError('Enable an AI model and index your images first.')
         conn.execute('BEGIN')
-        ranked=sorting.rank(conn,queries,scope,args,profile.get('learning',True))
+        groups={}
+        ranked=sorting.rank(conn,queries,scope,args,profile.get('learning',True), profile.get('framing','prominent') if profile.get('person_detection',False) else None, profile.get('resolution','720'),grouping=groups)
         pending=conn.execute("SELECT COUNT(*) FROM images i JOIN image_folders f ON f.id=i.folder_id LEFT JOIN sorting_decisions d ON d.sha256=i.sha256 WHERE i.present=1 AND f.removed=0 AND d.decision IS NULL"+scope,args).fetchone()[0]
-        return {'items':sorting.items(conn,ranked),'unranked':max(0,pending-len(ranked)),'stats':sorting.stats(conn)}
+        return {'items':[dict(it,sorting_group=groups[it['id']]) for it in sorting.items(conn,ranked)],'unranked':max(0,pending-len(ranked)),'stats':sorting.stats(conn)}
     finally: conn.close()
 
 

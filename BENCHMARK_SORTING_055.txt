@@ -1,0 +1,2 @@
+150,000 records, 768 dimensions: normalization + linear 0.318s; additional blended prototype scoring 0.138s; checksum -1.221550
+150,000 records, 1152 dimensions: normalization + linear 0.674s; additional blended prototype scoring 0.197s; checksum 5.678862

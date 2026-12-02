@@ -2,8 +2,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from types import SimpleNamespace
+from contextlib import nullcontext
 from PIL import Image
-from imgtidy import image_library as lib, server
+from imgtidy import image_library as lib, server, person_detection as pd
 
 class AutomaticMaintenanceTests(unittest.TestCase):
     def test_opt_in_after_full_index(self):
@@ -12,7 +14,7 @@ class AutomaticMaintenanceTests(unittest.TestCase):
             source=photos/'a.png'; Image.new('RGB',(100,150),'blue').save(source)
             original=source.read_bytes()
             c=lib.connect_image_db(root/'images.db'); fid=lib.add_image_folder(c,photos); c.close()
-            with patch.object(server,'B',None),patch.object(server,'image_library_root',return_value=root),patch.object(server,'image_ai_job',None),patch.object(server,'image_job',None):
+            with patch.object(server,'B',SimpleNamespace(settings={},models=SimpleNamespace(lock=nullcontext()),log=lambda msg:None)),patch.object(pd,'detect',side_effect=lambda images: ([(0.,0.)]*len(images),'cpu')),patch.object(server,'image_library_root',return_value=root),patch.object(server,'image_ai_job',None),patch.object(server,'image_job',None):
                 job=server.ImageIndexJob([fid],low_priority=False); job.run()
                 self.assertNotIn('cache_trim',job.snapshot())
                 c=lib.connect_image_db(root/'images.db'); row=dict(c.execute('SELECT * FROM images').fetchone()); c.close()

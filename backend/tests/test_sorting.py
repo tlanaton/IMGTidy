@@ -64,6 +64,49 @@ class SortingTests(unittest.TestCase):
         self.conn.commit();learned=self.rank();initial=self.rank(False)
         self.assertEqual(learned[0],self.rows['c']['id']);self.assertEqual(learned[-1],self.rows['d']['id'])
         self.assertNotEqual(learned,initial)
+    def test_adaptive_groups_no_quota_and_insufficient_feedback(self):
+        query=np.array([1.,0.],np.float32)
+        queries=[('openclip','fp',query)]
+        groups={};before=sorting.rank(self.conn,queries,grouping=groups)
+        self.assertEqual(set(groups.values()),{'Mid'})
+        for i in range(20):
+            for label,vec,offset in [('keep',[.8,.6],0),('reject',[-.8,.6],100)]:
+                sha=f'{i+offset+10000:064x}'
+                self.conn.execute('INSERT INTO sorting_decisions VALUES(?,?,0)',(sha,label))
+                self.conn.execute('INSERT INTO sorting_examples VALUES(?,?,?,?,?)',(sha,'openclip','fp',2,np.asarray(vec,np.float16).tobytes()))
+        self.conn.commit()
+        groups={};ranked=sorting.rank(self.conn,queries,grouping=groups)
+        self.assertEqual(ranked,sorting.rank(self.conn,queries))
+        self.assertEqual(groups[self.rows['a']['id']],'Low')
+        self.assertEqual(groups[self.rows['b']['id']],'High')
+        self.assertEqual(groups[self.rows['c']['id']],'Mid')
+        self.conn.execute('UPDATE image_embeddings SET vector=?',(np.array([1,0],np.float16).tobytes(),));self.conn.commit()
+        groups={};sorting.rank(self.conn,queries,grouping=groups)
+        self.assertEqual(set(groups.values()),{'High'})
+        groups={};sorting.rank(self.conn,queries,learning=False,grouping=groups)
+        self.assertEqual(set(groups.values()),{'Mid'})
+        self.conn.execute('UPDATE sorting_examples SET vector=?',(np.array([1,0],np.float16).tobytes(),));self.conn.commit()
+        groups={};sorting.rank(self.conn,queries,grouping=groups)
+        self.assertEqual(set(groups.values()),{'Mid'})
+
+    def test_multimodal_preferences(self):
+        # Opposite keep styles cancel in a single mean, but remain distinct clusters.
+        for i in range(80):
+            for label,vec,offset in [('keep',[1,0] if i%2 else [-1,0],0),('reject',[0,1] if i%2 else [0,-1],1000)]:
+                sha=f'{i+offset+20000:064x}'
+                self.conn.execute('INSERT INTO sorting_decisions VALUES(?,?,0)',(sha,label))
+                self.conn.execute('INSERT INTO sorting_examples VALUES(?,?,?,?,?)',(sha,'openclip','fp',2,np.asarray(vec,np.float16).tobytes()))
+        self.conn.commit()
+        _,_,counts=sorting.learned_direction(self.conn,'openclip','fp',2)
+        centres=sorting.feedback_prototypes(self.conn,'openclip','fp',2,counts)
+        self.assertEqual([len(c) for c in centres],[2,2])
+        scores=sorting.semantic_scores(np.array([[1,0],[-1,0],[0,1],[0,-1]],np.float32),np.zeros(2,np.float32),centres,.5)
+        self.assertGreater(min(scores[:2]),max(scores[2:]))
+        groups={}; ranked=sorting.rank(self.conn,[('openclip','fp',np.zeros(2))],grouping=groups)
+        self.assertEqual({i for i,_ in ranked[-2:]},{self.rows['a']['id'],self.rows['b']['id']})
+        self.assertEqual({i for i,_ in ranked[:2]},{self.rows['c']['id'],self.rows['d']['id']})
+        self.assertEqual(ranked,sorting.rank(self.conn,[('openclip','fp',np.zeros(2))]))
+
     def test_backup_restore_and_invalid_rollback(self):
         sorting.decide(self.conn,[self.rows['a']],'keep');sorting.decide(self.conn,[self.rows['b']],'reject')
         backup=sorting.export_learning(self.conn,Path(self.tmp.name));self.assertTrue(backup.is_file())

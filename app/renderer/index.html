@@ -252,6 +252,11 @@
         </div>
       </div>
         <select id="imgModelSel" title="AI model used for image search"></select>
+        <div id="sortingGroups" class="sorting-groups hidden" role="group" aria-label="Adaptive suitability groups">
+          <button id="sortingGroupLow" aria-pressed="false" title="Below learned suitability threshold at last refresh. Click again to show all pending images.">Likely unsuitable <strong id="sortingCountLow">—</strong></button>
+          <button id="sortingGroupMid" aria-pressed="false" title="Uncertain or insufficient feedback at last refresh. Click again to show all pending images.">Needs review <strong id="sortingCountMid">—</strong></button>
+          <button id="sortingGroupHigh" aria-pressed="false" title="Above learned suitability threshold at last refresh. Click again to show all pending images.">Likely suitable <strong id="sortingCountHigh">—</strong></button>
+        </div>
         <button id="imgAiSearch" class="primary">Search</button>
         <div class="spacer"></div>
         <button id="imgCompare" title="Compare up to three images" class="hidden">Splitscreen View</button>
@@ -301,15 +306,15 @@
         <div id="imgSortingControls" class="dup-controls hidden">
           <button id="sortingRank" class="primary">Refresh ranking</button>
           <label>Show <select id="sortingLimit"><option value="500">First 500</option><option value="1000" selected>First 1,000</option><option value="5000">First 5,000</option><option value="10%">Worst 10%</option><option value="25%">Worst 25%</option><option value="all">All images</option></select></label>
-          <select id="sortingView" aria-label="Review queue"><option value="pending">Pending review</option><option value="reject">Rejected</option><option value="keep">Kept</option></select>
-          <button id="sortingKeep">Keep selected</button><button id="sortingReject">Reject selected</button><button id="sortingPending">Return to pending</button><button id="sortingUndo">Undo</button><button id="sortingRecycle">Recycle selected rejects…</button><button id="sortingPrefsBtn" title="Sorting preferences">⚙ Preferences</button>
+          <select class="sorting-queue-select" id="sortingView" aria-label="Review queue"><option value="pending">Pending review</option><option value="reject">Rejected</option><option value="keep">Kept</option></select>
+          <button id="sortingKeep">Keep selected</button><button id="sortingReject">Reject selected</button><button id="sortingRecycle">Recycle selected rejects…</button><button id="sortingPrefsBtn" title="Sorting preferences">⚙ Preferences</button>
           <span id="sortingStats" class="muted"></span>
         </div>
         <div id="sortingPrefs" class="dup-controls hidden">
           <label>Subject <select id="sortingFraming"><option value="any">Any clearly visible person</option><option value="prominent" selected>Person is a main subject</option><option value="close">Person fills most of the image</option></select></label>
           <label>Clothing <select id="sortingClothing"><option value="ignore" selected>Ignore clothing</option><option value="minimal">Minimal clothing (adults)</option><option value="swimwear">Swimwear / underwear (adults)</option><option value="light">Summer clothing</option><option value="casual">Casual clothing</option><option value="full">Fully clothed</option><option value="heavy">Heavy / covering clothing</option></select></label>
           <label>Face <select id="sortingFace"><option value="ignore">Ignore</option><option value="bonus" selected>Visible face is a bonus</option><option value="prefer">Prefer visible face</option></select></label>
-          <label><input id="sortingLearning" type="checkbox" checked> Learn from decisions</label><button id="sortingExport">Back up learning…</button><button id="sortingImport">Restore learning…</button><input id="sortingImportFile" type="file" accept=".sqlite3" class="hidden"><button id="sortingReset">Reset learned examples…</button>
+          <label>Minimum resolution <select id="sortingResolution" title="Penalise original images below the preferred shortest dimension"><option value="ignore">Ignore resolution</option><option value="480">480p — SD</option><option value="720" selected>720p — HD</option><option value="1080">1080p — Full HD</option><option value="2160">2160p — 4K</option></select></label><label><input id="sortingPersonUse" type="checkbox" checked> Use cached person measurements</label><label><input id="sortingLearning" type="checkbox" checked> Learn from decisions</label><button id="sortingExport">Back up learning…</button><button id="sortingImport">Restore learning…</button><input id="sortingImportFile" type="file" accept=".sqlite3" class="hidden"><button id="sortingReset">Reset learned examples…</button>
           <span class="muted small">Preferences apply on Refresh ranking. J = Reject, K = Keep; select an image first. Relative AI ranking, not a confidence score.</span>
         </div>
         <div id="imgDupControls" class="dup-controls hidden">

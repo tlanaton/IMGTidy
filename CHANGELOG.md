@@ -1,4 +1,36 @@
+## 0.5.5 — Preference learning preview
+
+- Bounded multi-centre Keep/Reject learning, with conservative fallback to linear scoring.
+- Adaptive group thresholds use the same blended semantic score.
+- Synthetic 150,000-image scoring benchmark and regression coverage.
+- Existing labels, vectors and database schema unchanged.
+
 # Changelog
+
+## 0.5.4 — Adaptive suitability groups
+
+- Replace fixed quarters with feedback-derived thresholds, conservatively assigning insufficient or overlapping evidence to Needs review. No quotas, no automatic rejection.
+- Preserve snapshot membership until Refresh ranking; enlarge top group buttons. No dependencies or database migrations.
+
+## 0.5.3 — Incremental person detection and resolution
+
+- Integrate person measurements into normal indexing, including detection-only backfill for existing images. Reuse matching measurements, existing embeddings and metadata. Pause/stop between batches; resume missing measurements on the next run.
+- Remove the separate Analyse people control. Use Index with All folders selected to backfill the whole library.
+- Add a minimum-resolution preference (default 720p), using original shortest dimension and a progressively stronger penalty below target; no bonus above target.
+- Missing trimmed previews can be analysed using a transient resized original without writing a replacement preview. No dependency or schema changes.
+
+## 0.5.2 — Person detection preview
+
+- Optional explicitly started SSDLite person analysis using cached previews, GPU when available, persistent versioned measurements, stoppable batches and editing-software pause.
+- Blend confident person bounding-box area into Sorting ranking on explicit refresh; missed detections remain neutral. Existing feedback and embeddings are preserved.
+- Increase suitability group button prominence. Relative bands remain unchanged.
+- No package dependency changes; first detector use downloads upstream weights. Windows runtime and actual detector accuracy require acceptance testing.
+
+## 0.5.1 — Sorting review groups
+
+- Add counted, clickable relative suitability bands in the top toolbar; preserve group membership until refresh, with live pending counts.
+- Enlarge review queue selector; remove Return to pending and Undo buttons while retaining Ctrl+Z.
+- Set future Sorting benchmark target to 150,000 images. No model or database changes.
 
 ## 0.5.0 — Sorting preview
 

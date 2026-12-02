@@ -2495,37 +2495,54 @@ $('imgDupManage').onclick=refreshDuplicateExclusions;
 $('imgDupRestore').onclick=async()=>{if(duplicateBusy||imageDeletionBusy||!duplicateReady||!$('imgDupMode').checked)return;duplicateBusy=true;updateDuplicateActions();try{const ids=$('imgDupExclusions').value.split(',').map(Number);await imageApi('/api/images/duplicate-exclusions',{ids,restore:true});await refreshDuplicateExclusions();if($('imgDupMode').checked)await runDuplicates();}catch(e){fail(e);}finally{duplicateBusy=false;updateDuplicateActions();}};
 
 // Sorting uses a stable, explicitly refreshed snapshot. Decisions never re-run ranking.
-let sortingActive=false, sortingSnapshot=[], sortingUndoStack=[], sortingBusy=false, sortingStats={}, sortingUnranked=0, sortingPendingCache=null, sortingLoadedView='pending';
+let sortingActive=false, sortingSnapshot=[], sortingUndoStack=[], sortingBusy=false, sortingStats={}, sortingUnranked=0, sortingPendingCache=null, sortingLoadedView='pending', sortingGroup='all';
 function sortingScopeKey(){return JSON.stringify(S.imageFolderIds===null?null:[...S.imageFolderIds].sort((a,b)=>a-b));}
 function syncLibraryModes(){
   for(const [id,active] of [['imgModeImages',!sortingActive&&!$('imgDupMode').checked],['imgModeDuplicates',!sortingActive&&$('imgDupMode').checked],['imgModeSorting',sortingActive]])$(id).setAttribute('aria-pressed',String(active));
   document.body.classList.toggle('sorting-mode',sortingActive);
-  show('imgSortingControls',sortingActive);if(!sortingActive){show('sortingPrefs',false);for(const id of ['imgModeImages','imgModeDuplicates','imgModeSorting'])$(id).disabled=false;}else updateSortingControls();
+  show('imgSortingControls',sortingActive);show('sortingGroups',sortingActive);if(!sortingActive){show('sortingPrefs',false);for(const id of ['imgModeImages','imgModeDuplicates','imgModeSorting'])$(id).disabled=false;}else updateSortingControls();
 }
 async function switchLibraryMode(mode){
   if(imageDeletionBusy||duplicateBusy||sortingBusy||$('imgGrid').classList.contains('searching'))return toast('Finish the current operation first.');
   if(mode==='sorting'){
     if(sortingActive)return;
     if($('imgDupMode').checked){$('imgDupMode').checked=false;await leaveDuplicateMode();}
-    sortingActive=true;sortingUndoStack=[];sortingPendingCache=null;$('sortingView').value='pending';syncLibraryModes();await loadSorting();return;
+    sortingActive=true;sortingGroup='all';sortingUndoStack=[];sortingPendingCache=null;$('sortingView').value='pending';syncLibraryModes();await loadSorting();return;
   }
   if(sortingActive){sortingActive=false;sortingSnapshot=[];sortingUndoStack=[];sortingPendingCache=null;syncLibraryModes();S.imageSearchSpec=null;S.imageOffset=0;await loadBrowsePage();}
   const checked=mode==='duplicates';if($('imgDupMode').checked!==checked){$('imgDupMode').checked=checked;$('imgDupMode').onchange();}syncLibraryModes();
 }
 for(const [id,mode] of [['imgModeImages','images'],['imgModeDuplicates','duplicates'],['imgModeSorting','sorting']])$(id).onclick=()=>switchLibraryMode(mode).catch(fail);
-function sortingProfile(){return {framing:$('sortingFraming').value,clothing:$('sortingClothing').value,face:$('sortingFace').value,learning:$('sortingLearning').checked};}
-try{const p=JSON.parse(localStorage.getItem('imgtidy.sortingProfile')||'null');if(p){for(const [id,key] of [['sortingFraming','framing'],['sortingClothing','clothing'],['sortingFace','face']])if([...$(id).options].some(o=>o.value===p[key]))$(id).value=p[key];$('sortingLearning').checked=p.learning!==false;}}catch{}
-for(const id of ['sortingFraming','sortingClothing','sortingFace','sortingLearning'])$(id).onchange=()=>{try{localStorage.setItem('imgtidy.sortingProfile',JSON.stringify(sortingProfile()));}catch{}toast('Preferences saved. Refresh ranking to apply.');};
+function sortingProfile(){return {framing:$('sortingFraming').value,clothing:$('sortingClothing').value,face:$('sortingFace').value,learning:$('sortingLearning').checked,person_detection:$('sortingPersonUse').checked,resolution:$('sortingResolution').value};}
+try{const p=JSON.parse(localStorage.getItem('imgtidy.sortingProfile')||'null');if(p){for(const [id,key] of [['sortingFraming','framing'],['sortingClothing','clothing'],['sortingFace','face'],['sortingResolution','resolution']])if([...$(id).options].some(o=>o.value===p[key]))$(id).value=p[key];$('sortingLearning').checked=p.learning!==false;$('sortingPersonUse').checked=p.person_detection!==false;}}catch{}
+for(const id of ['sortingFraming','sortingClothing','sortingFace','sortingLearning','sortingPersonUse','sortingResolution'])$(id).onchange=()=>{try{localStorage.setItem('imgtidy.sortingProfile',JSON.stringify(sortingProfile()));}catch{}toast('Preferences saved. Refresh ranking to apply.');};
 $('sortingPrefsBtn').onclick=()=>show('sortingPrefs',$('sortingPrefs').classList.contains('hidden'));
 try{const limit=localStorage.getItem('imgtidy.sortingLimit');if([...$('sortingLimit').options].some(o=>o.value===limit))$('sortingLimit').value=limit;}catch{}
+const sortingGroupKeys=['Low','Mid','High'];
+// Backend adaptive bands are frozen until refresh. Missing labels are uncertain.
+function assignSortingGroups(items){
+  return items.map(item=>({...item,sorting_group:sortingGroupKeys.includes(item.sorting_group)?item.sorting_group:'Mid'}));
+}
+function updateSortingGroups(){
+  const cached=sortingPendingCache?.scope===sortingScopeKey()?sortingPendingCache:null;
+  const counts={Low:0,Mid:0,High:0};
+  if(cached)for(const it of cached.items)if(it.sorting_group in counts)counts[it.sorting_group]++;
+  for(const key of sortingGroupKeys){
+    $('sortingCount'+key).textContent=cached?fmtNum(counts[key]):'—';
+    $('sortingGroup'+key).setAttribute('aria-pressed',String($('sortingView').value==='pending'&&sortingGroup===key));
+  }
+}
 function showSortingSnapshot(){
   if(sortingLoadedView==='pending'&&sortingPendingCache?.scope===sortingScopeKey())sortingPendingCache.items=sortingSnapshot;
+  updateSortingGroups();
+  const pending=$('sortingView').value==='pending';
+  const filtered=pending&&sortingGroup!=='all'?sortingSnapshot.filter(it=>it.sorting_group===sortingGroup):sortingSnapshot;
   let limit=$('sortingLimit').value;
-  let n=$('sortingView').value!=='pending'||limit==='all'?sortingSnapshot.length:limit.endsWith('%')?Math.ceil(sortingSnapshot.length*parseInt(limit)/100):Number(limit);
-  S.imageResultsAll=sortingSnapshot.slice(0,n);S.imageTotal=S.imageResultsAll.length;
+  let n=!pending||limit==='all'?filtered.length:limit.endsWith('%')?Math.ceil(filtered.length*parseInt(limit)/100):Number(limit);
+  S.imageResultsAll=filtered.slice(0,n);S.imageTotal=S.imageResultsAll.length;
   const visibleIds=new Set(S.imageResultsAll.map(it=>it.id));S.imageSelected=new Set([...S.imageSelected].filter(id=>visibleIds.has(id)));
   $('sortingStats').textContent=`${fmtNum(sortingStats.keep||0)} kept · ${fmtNum(sortingStats.reject||0)} rejected (learned examples, all folders)`;
-  $('imgBannerText').textContent=$('sortingView').value==='pending'?`Least suitable first · ${fmtNum(sortingSnapshot.length)} ranked · ${fmtNum(sortingUnranked)} not ranked (index needed)`:`${$('sortingView').value==='reject'?'Rejected':'Kept'} images in selected folders`;
+  $('imgBannerText').textContent=$('sortingView').value==='pending'?`${({all:"All pending",Low:"Likely unsuitable",Mid:"Needs review",High:"Likely suitable"})[sortingGroup]} · ${fmtNum(filtered.length)} ranked (adaptive groups) · ${fmtNum(sortingUnranked)} not ranked (index needed)`:`${$('sortingView').value==='reject'?'Rejected':'Kept'} images in selected folders`;
   show('imgBanner',true);renderImageResults();
 }
 async function loadSorting(useCached=false){
@@ -2538,6 +2555,7 @@ async function loadSorting(useCached=false){
     gridRenderedSorting=false;showSortingSnapshot();$('imgGrid').classList.remove('searching');updateSortingControls();return;
   }
   if(view==='pending')sortingPendingCache=null;
+  updateSortingGroups();
   sortingLoadedView=view;
   const seq=++S.imageSearchSeq;sortingSnapshot=[];sortingUndoStack=[];S.imageSearchSpec={mode:'sorting'};S.imageResultsAll=[];S.imageSelected.clear();S.imageOffset=0;
   $('imgGrid').classList.add('searching');renderImageResults();$('imgResultCount').textContent='Ranking images…';updateSortingControls();
@@ -2546,11 +2564,11 @@ async function loadSorting(useCached=false){
     const model=$('imgModelSel').value, model_keys=model==='both'?Object.keys(S.state.models||{}).filter(k=>S.state.models[k].enabled):[model||S.state.default_model];
     const result=await imageApi(view==='pending'?'/api/images/sorting/rank':'/api/images/sorting/review',{folder_ids,model_keys,profile:sortingProfile(),decision:view});
     if(seq!==S.imageSearchSeq||!sortingActive)return;
-    sortingSnapshot=result.items;sortingStats=result.stats;sortingUnranked=result.unranked||0;if(view==='pending')sortingPendingCache={scope,items:sortingSnapshot,original:sortingSnapshot.slice(),unranked:sortingUnranked};showSortingSnapshot();
+    sortingSnapshot=view==='pending'?assignSortingGroups(result.items):result.items;sortingStats=result.stats;sortingUnranked=result.unranked||0;if(view==='pending')sortingPendingCache={scope,items:sortingSnapshot,original:sortingSnapshot.slice(),unranked:sortingUnranked};showSortingSnapshot();
   }catch(e){if(seq===S.imageSearchSeq){showSortingSnapshot();fail(e);}}
   finally{if(seq===S.imageSearchSeq){$('imgGrid').classList.remove('searching');updateDuplicateActions();updateSortingControls();}}
 }
-function updateSortingControls(){if(!sortingActive)return;const busy=sortingBusy||imageDeletionBusy||$('imgGrid').classList.contains('searching'),view=$('sortingView').value,selected=S.imageSelected.size>0;for(const id of ['sortingView','sortingRank','sortingLimit','sortingReset','sortingExport','sortingImport','imgModeImages','imgModeDuplicates','imgModeSorting'])$(id).disabled=busy; $('sortingKeep').disabled=busy||!selected||view==='keep';$('sortingReject').disabled=busy||!selected||view==='reject';$('sortingPending').disabled=busy||!selected||view==='pending';$('sortingRecycle').disabled=busy||!selected||view!=='reject';$('sortingUndo').disabled=busy||!sortingUndoStack.length;}
+function updateSortingControls(){if(!sortingActive)return;const busy=sortingBusy||imageDeletionBusy||$('imgGrid').classList.contains('searching'),view=$('sortingView').value,selected=S.imageSelected.size>0;for(const id of ['sortingView','sortingRank','sortingLimit','sortingReset','sortingExport','sortingImport','imgModeImages','imgModeDuplicates','imgModeSorting'])$(id).disabled=busy; $('sortingKeep').disabled=busy||!selected||view==='keep';$('sortingReject').disabled=busy||!selected||view==='reject';$('sortingRecycle').disabled=busy||!selected||view!=='reject';for(const key of sortingGroupKeys)$('sortingGroup'+key).disabled=busy;}
 function updatePendingCache(hashes,decision){
   if(sortingLoadedView==='pending'||!sortingPendingCache||sortingPendingCache.scope!==sortingScopeKey())return;
   sortingPendingCache.items=sortingPendingCache.items.filter(it=>!hashes.has(it.sha256));
@@ -2599,8 +2617,16 @@ async function recycleSorting(){
     toast(`${fmtNum(moved.length)} recycled; ${fmtNum(chosen.length-moved.length)} not moved.`);
   }catch(e){fail(e);}finally{const removed=new Set(moved);sortingSnapshot=sortingSnapshot.filter(x=>!removed.has(x.id));S.imageSelected.clear();sortingUndoStack=[];showSortingSnapshot();sortingBusy=false;duplicateBusy=false;imageDeletionBusy=false;updateDuplicateActions();updateSortingControls();await refreshImageFolders();await refreshImageState();}
 }
+for(const key of sortingGroupKeys)$('sortingGroup'+key).onclick=()=>{
+  if(!sortingAvailable())return;
+  const pending=$('sortingView').value==='pending';
+  sortingGroup=pending&&sortingGroup===key?'all':key;
+  S.imageSelected.clear();S.imageOffset=0;
+  if(!pending){$('sortingView').value='pending';loadSorting(true);}
+  else{showSortingSnapshot();updateSortingControls();}
+};
 $('sortingRank').onclick=()=>{if(sortingAvailable()){$('sortingView').value='pending';loadSorting();}};$('sortingView').onchange=()=>{if(sortingActive&&!sortingBusy&&!imageDeletionBusy)loadSorting(true);};$('sortingLimit').onchange=()=>{if(sortingAvailable()){try{localStorage.setItem('imgtidy.sortingLimit',$('sortingLimit').value);}catch{}S.imageOffset=0;showSortingSnapshot();}};
-$('sortingPending').onclick=()=>sortingDecide([...S.imageSelected],'pending');$('sortingKeep').onclick=()=>sortingDecide([...S.imageSelected],'keep');$('sortingReject').onclick=()=>sortingDecide([...S.imageSelected],'reject');$('sortingUndo').onclick=undoSorting;$('sortingRecycle').onclick=recycleSorting;
+$('sortingKeep').onclick=()=>sortingDecide([...S.imageSelected],'keep');$('sortingReject').onclick=()=>sortingDecide([...S.imageSelected],'reject');$('sortingRecycle').onclick=recycleSorting;
 $('sortingExport').onclick=async()=>{if(!sortingAvailable())return;sortingBusy=true;duplicateBusy=true;updateSortingControls();try{const paths=await window.imgtidy.pickFolder({title:'Choose a folder for the learning backup',multi:false});if(paths?.length){const result=await imageApi('/api/images/sorting/export',{directory:paths[0]});toast('Learning backup saved: '+result.path,'ok',8000);}}catch(e){fail(e);}finally{sortingBusy=false;duplicateBusy=false;updateDuplicateActions();updateSortingControls();}};
 $('sortingImport').onclick=()=>{if(sortingAvailable())$('sortingImportFile').click();};
 $('sortingImportFile').onchange=async e=>{const file=e.target.files[0];e.target.value='';if(!file||!sortingAvailable())return;const path=window.imgtidy.pathForFile(file);if(!path)return;sortingBusy=true;duplicateBusy=true;updateSortingControls();let restored=false;try{if(await confirmBox('Restore learning backup?', 'Replace all current Sorting decisions and learned examples with this backup? Original files are unaffected. Export your current learning first if you want to keep it.','Restore backup',true)){await imageApi('/api/images/sorting/import',{path});restored=true;sortingPendingCache=null;sortingSnapshot=[];sortingUndoStack=[];sortingStats={};showSortingSnapshot();toast('Learning backup restored. Refresh ranking to apply.','ok');}}catch(e){fail(e);}finally{sortingBusy=false;duplicateBusy=false;updateDuplicateActions();updateSortingControls();}if(restored){$('sortingView').value='pending';await loadSorting();}};

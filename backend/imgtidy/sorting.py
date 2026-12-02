@@ -53,12 +53,90 @@ def learned_direction(conn, key, fingerprint, dim):
     return direction, strength, counts
 
 
-def rank(conn, model_queries, scope='', args=(), learning=True):
+def feedback_prototypes(conn, key, fingerprint, dim, counts):
+    """Bounded online spherical clusters; all valid examples are streamed.
+
+    Deterministic hash order, at most eight centres per class, no new stored data.
+    Small isolated clusters cannot influence the ranking.
+    """
+    if min(counts.values(), default=0) < 20:
+        return None
+    clusters = {'keep': [], 'reject': []}
+    for row in conn.execute("""SELECT d.decision,e.vector FROM sorting_examples e
+        JOIN sorting_decisions d USING(sha256) WHERE e.model_key=? AND e.fingerprint=? AND e.dim=?
+        ORDER BY e.sha256""", (key, fingerprint, dim)):
+        try: v = np.frombuffer(row['vector'], np.float16)
+        except ValueError: continue
+        if v.size != dim or not np.isfinite(v).all() or not np.any(v): continue
+        v = unit(v)
+        group = clusters[row['decision']]
+        similarities = [float(c[0] @ v) for c in group]
+        best = int(np.argmax(similarities)) if similarities else -1
+        if best < 0 or (similarities[best] < .65 and len(group) < 8):
+            group.append([v, v.copy(), 1])
+        else:
+            c = group[best]; c[1] += v; c[2] += 1; c[0] = unit(c[1])
+    centres = [np.asarray([c[0] for c in clusters[label] if c[2] >= 3], np.float32)
+               for label in ('keep','reject')]
+    if any(not len(c) for c in centres) or max(map(len, centres)) < 2:
+        return None
+    return centres
+
+
+def semantic_scores(matrix, query, prototypes=None, mix=0.):
+    linear = np.einsum('ij,j->i', matrix, query)
+    if prototypes is None or not mix: return linear
+    keep, reject = prototypes
+    local = (np.max(matrix @ keep.T, axis=1) - np.max(matrix @ reject.T, axis=1)) / 2
+    return (1-mix)*linear + mix*local
+
+
+def resolution_adjustment(width, height, preferred):
+    if str(preferred) not in ('480','720','1080','2160') or not width or not height or min(width,height)<=0:
+        return 0.
+    ratio=min(width,height)/int(preferred)
+    # Penalty only; high resolution never boosts unsuitable content.
+    return -.65 * max(0., 1.-ratio)**1.5
+
+
+def feedback_thresholds(conn, key, fingerprint, query, prototypes=None, mix=0.):
+    """Heuristic thresholds from matching labelled semantic vectors, not probabilities.
+
+    Use a broad uncertainty band when the classes overlap. Require both classes
+    and a meaningful median separation. Deleted originals remain valid examples.
+    """
+    values = {'keep': [], 'reject': []}
+    for row in conn.execute("""SELECT d.decision,e.vector FROM sorting_examples e
+        JOIN sorting_decisions d USING(sha256) WHERE e.model_key=? AND e.fingerprint=? AND e.dim=?""",
+        (key, fingerprint, query.size)):
+        try: v = np.frombuffer(row['vector'], np.float16)
+        except ValueError: continue
+        if v.size == query.size and np.isfinite(v).all() and np.any(v):
+            values[row['decision']].append(float(semantic_scores(unit(v)[None,:], query, prototypes, mix)[0]))
+    if min(map(len, values.values())) < 20:
+        return None
+    reject, keep = values['reject'], values['keep']
+    if np.median(keep) - np.median(reject) < .05:
+        return None
+    r, k = float(np.quantile(reject,.8)), float(np.quantile(keep,.2))
+    center = (r+k)/2
+    return min(r,k,center-.025), max(r,k,center+.025)
+
+
+def suitability_band(score, low, high):
+    return 'Low' if score < low else 'High' if score > high else 'Mid'
+
+
+def rank(conn, model_queries, scope='', args=(), learning=True, person_framing=None, resolution='ignore', grouping=None):
     scores = {}
+    bounds = {}
     for key, fingerprint, prior in model_queries:
         prior = unit(prior)
-        direction, strength, _ = learned_direction(conn, key, fingerprint, prior.size) if learning else (prior, 0, {})
+        direction, strength, counts = learned_direction(conn, key, fingerprint, prior.size) if learning else (prior, 0, {})
         query = (1-strength)*prior + strength*direction
+        prototypes = feedback_prototypes(conn,key,fingerprint,prior.size,counts) if learning else None
+        mix = .65 * min(counts.values()) / (min(counts.values()) + 20) if prototypes is not None else 0.
+        thresholds = feedback_thresholds(conn,key,fingerprint,query,prototypes,mix) if grouping is not None and learning else None
         rows = conn.execute('''SELECT i.id,e.vector FROM image_embeddings e JOIN images i ON i.id=e.image_id
             JOIN image_folders f ON f.id=i.folder_id LEFT JOIN sorting_decisions d ON d.sha256=i.sha256
             WHERE i.present=1 AND f.removed=0 AND i.sha256 IS NOT NULL AND i.thumbnail IS NOT NULL
@@ -72,9 +150,26 @@ def rank(conn, model_queries, scope='', args=(), learning=True):
             if not valid: continue
             matrix = np.asarray([v for _, v in valid], dtype=np.float32)
             matrix /= np.maximum(np.linalg.norm(matrix, axis=1, keepdims=True), 1e-8)
-            for (image_id, _), score in zip(valid, np.einsum("ij,j->i",matrix,query)):
+            for (image_id, _), score in zip(valid, semantic_scores(matrix,query,prototypes,mix)):
                 total, count = scores.get(image_id, (0., 0)); scores[image_id] = (total + float(score), count+1)
-    return sorted(((i, s/n) for i,(s,n) in scores.items()), key=lambda x:(x[1],x[0]))
+                if thresholds is not None:
+                    lo,hi,n = bounds.get(image_id,(0.,0.,0))
+                    bounds[image_id] = (lo+thresholds[0],hi+thresholds[1],n+1)
+    adjustments = {}
+    if person_framing is not None:
+        from .person_detection import MODEL, adjustment
+        for row in conn.execute("SELECT p.image_id,p.confidence,p.area FROM person_measurements p JOIN images i ON i.id=p.image_id WHERE p.sha256=i.sha256 AND p.model=?" + scope, [MODEL,*args]):
+            adjustments[row[0]]=adjustment(row[1],row[2],person_framing)
+    if str(resolution) in ('480','720','1080','2160'):
+        for row in conn.execute("SELECT i.id,i.width,i.height FROM images i WHERE i.present=1"+scope,args):
+            if row[0] in scores: adjustments[row[0]]=adjustments.get(row[0],0.)+resolution_adjustment(row[1],row[2],resolution)
+    ranked = sorted(((i, s/n+adjustments.get(i,0.)) for i,(s,n) in scores.items()), key=lambda x:(x[1],x[0]))
+    if grouping is not None:
+        # Never impose a quota. Without sufficient feedback, all results need review.
+        for i, score in ranked:
+            lo,hi,n = bounds.get(i,(0.,0.,0))
+            grouping[i] = suitability_band(score,lo/n,hi/n) if n and n == scores[i][1] else 'Mid'
+    return ranked
 
 
 def items(conn, ranked):

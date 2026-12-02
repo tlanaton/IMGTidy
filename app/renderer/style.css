@@ -452,3 +452,21 @@ label.line { display: flex; justify-content: space-between; align-items: center;
 .sorting-mode .img-topbar .searchbox,.sorting-mode #imgSearchDrop,.sorting-mode .img-topbar .colorpick,.sorting-mode #imgAiSearch,.sorting-mode #imgSortSel,.sorting-mode #imgSortDir,.sorting-mode #imgHideUsed,.sorting-mode #imgBack{display:none!important}
 #imgSortingControls,#sortingPrefs{flex-wrap:wrap;gap:7px}
 .sorting-mode .toolrow>label:has(#imgSortSel),.sorting-mode .toolrow>label:has(#imgHideUsed){display:none!important}
+
+/* Sorting bands occupy the search space, independently of review labels. */
+.sorting-groups{display:flex;flex:1 1 400px;gap:6px;min-width:0;align-items:stretch}
+.sorting-groups button{flex:1 1 0;display:flex;align-items:center;justify-content:space-between;gap:8px;white-space:nowrap;min-width:0;padding:7px 10px;font-size:12px;background:#282c33}
+.sorting-groups strong{font-variant-numeric:tabular-nums;font-size:13px}
+#sortingGroupLow{color:#efb0b0} #sortingGroupMid{color:#e0c58f} #sortingGroupHigh{color:#a7d8b7}
+#sortingGroupLow[aria-pressed=true]{background:#64373c;border-color:#a66b70}
+#sortingGroupMid[aria-pressed=true]{background:#51452f;border-color:#a58a56}
+#sortingGroupHigh[aria-pressed=true]{background:#284e3a;border-color:#659878}
+#sortingView{font-weight:600;min-width:180px;flex:1 1 180px;max-width:320px;padding:8px 12px;border-color:#72819a;background:#303846}
+@media(max-width:1150px){.sorting-groups button{flex-direction:column;gap:2px;padding:4px 6px;white-space:normal}}
+
+.sorting-groups button{font-size:13px;font-weight:600;min-height:40px;padding:8px 12px}.sorting-groups strong{font-size:16px}
+@media(max-width:1150px){.sorting-groups button{font-size:12px;padding:5px 6px}.sorting-groups strong{font-size:14px}}
+
+/* More prominent suitability controls. */
+.sorting-groups button{min-height:46px;font-size:14px;border:1px solid #59616e}.sorting-groups strong{font-size:19px}
+@media(max-width:1150px){.sorting-groups button{font-size:12px}.sorting-groups strong{font-size:16px}}

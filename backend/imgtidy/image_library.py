@@ -106,6 +106,10 @@ CREATE TABLE IF NOT EXISTS image_failures (
     stage TEXT NOT NULL, error TEXT NOT NULL, failed_at REAL NOT NULL,
     PRIMARY KEY(image_id, stage)
 );
+CREATE TABLE IF NOT EXISTS person_measurements (
+    image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL, model TEXT NOT NULL, confidence REAL NOT NULL, area REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sorting_decisions (
     sha256 TEXT PRIMARY KEY, decision TEXT NOT NULL CHECK(decision IN ('keep','reject')), updated_at REAL NOT NULL
 );
